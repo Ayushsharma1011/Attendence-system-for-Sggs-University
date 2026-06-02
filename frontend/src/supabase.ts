@@ -1,8 +1,15 @@
-const supabaseUrl = import.meta.env.VITE_SUPABASE_URL;
-const supabaseAnonKey = import.meta.env.VITE_SUPABASE_ANON_KEY;
+import { getApiBaseUrl } from "./api";
 
-function realValue(value: string | undefined) {
-  return value && !value.includes("[PROJECT_REF]") && !value.startsWith("your-") ? value : undefined;
+export type PublicConfig = {
+  supabase: {
+    supabaseUrl: string | null;
+    supabaseAnonKey: string | null;
+    configured: boolean;
+  };
+};
+
+export async function getPublicConfig(): Promise<PublicConfig> {
+  const response = await fetch(`${getApiBaseUrl()}/config/public`);
+  if (!response.ok) throw new Error("Unable to load public config");
+  return response.json();
 }
-
-export const isSupabaseFrontendConfigured = Boolean(realValue(supabaseUrl) && realValue(supabaseAnonKey));

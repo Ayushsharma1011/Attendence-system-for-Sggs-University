@@ -8,7 +8,7 @@ import { studentRouter } from "./routes/student.js";
 import { attendanceRouter } from "./routes/attendance.js";
 import { adminRouter } from "./routes/admin.js";
 import { isDatabaseConfigured } from "./db.js";
-import { isSupabaseConfigured } from "./supabase.js";
+import { getSupabasePublicConfig, isSupabaseConfigured } from "./supabase.js";
 
 const app = express();
 const port = Number(process.env.PORT ?? 4000);
@@ -24,6 +24,9 @@ app.get("/health", (_req, res) => res.json({
   service: "sggs-attendance-api",
   databaseConfigured: isDatabaseConfigured,
   supabaseConfigured: isSupabaseConfigured
+}));
+app.get("/api/config/public", (_req, res) => res.json({
+  supabase: getSupabasePublicConfig()
 }));
 app.use("/api/auth", authRouter);
 app.use("/api/student", studentRouter);

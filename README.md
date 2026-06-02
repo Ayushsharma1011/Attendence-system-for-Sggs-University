@@ -26,15 +26,14 @@ Backend: `http://localhost:4000`
 
 ## Supabase Setup
 
-The project now includes ready-to-edit env files:
+The project uses one ready-to-edit env file:
 
 - `backend/.env`
-- `frontend/.env`
 
 In Supabase, open **Project Settings** and copy:
 
-- Project URL -> `SUPABASE_URL` and `VITE_SUPABASE_URL`
-- anon public key -> `VITE_SUPABASE_ANON_KEY`
+- Project URL -> `SUPABASE_URL`
+- anon public key -> `SUPABASE_ANON_KEY`
 - service role key -> `SUPABASE_SERVICE_ROLE_KEY`
 - pooled Postgres connection string -> `DATABASE_URL` and `SUPABASE_DB_URL`
 
@@ -51,7 +50,7 @@ Optional seed through Node after `DATABASE_URL` is filled:
 npm run seed
 ```
 
-You can check backend config at `http://localhost:4000/health`. It reports whether database and Supabase env values are configured.
+You can check backend config at `http://localhost:4000/health`. It reports whether database and Supabase env values are configured. The frontend reads public config from `http://localhost:4000/api/config/public`, so no frontend `.env` is needed.
 
 ## Demo Accounts
 

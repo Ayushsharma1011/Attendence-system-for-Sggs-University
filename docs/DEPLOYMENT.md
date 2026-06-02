@@ -12,6 +12,9 @@
 Set environment variables:
 
 - `DATABASE_URL`
+- `SUPABASE_URL`
+- `SUPABASE_ANON_KEY`
+- `SUPABASE_SERVICE_ROLE_KEY`
 - `JWT_SECRET`
 - `CORS_ORIGIN`
 - `PORT`
@@ -30,9 +33,7 @@ npm --prefix backend start
 
 ## Frontend on Vercel
 
-Set:
-
-- `VITE_API_URL`
+No frontend env file is required. The app reads public Supabase config from the backend `/api/config/public` endpoint.
 
 Build command:
 

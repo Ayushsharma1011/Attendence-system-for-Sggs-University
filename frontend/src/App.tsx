@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import {
   BarChart3,
   BookOpen,
@@ -21,7 +21,7 @@ import {
 import { Bar, BarChart, CartesianGrid, Cell, Pie, PieChart, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts";
 import { college } from "./data/college";
 import { api } from "./api";
-import { isSupabaseFrontendConfigured } from "./supabase";
+import { getPublicConfig } from "./supabase";
 
 type Role = "admin" | "student";
 
@@ -71,8 +71,15 @@ export function App() {
   const [user, setUser] = useState<User | null>(null);
   const [role, setRole] = useState<Role>("admin");
   const [message, setMessage] = useState("");
+  const [supabaseConfigured, setSupabaseConfigured] = useState(false);
 
   const shellClass = dark ? "dark app-shell text-zinc-50" : "app-shell text-ink";
+
+  useEffect(() => {
+    getPublicConfig()
+      .then((config) => setSupabaseConfigured(config.supabase.configured))
+      .catch(() => setSupabaseConfigured(false));
+  }, []);
 
   async function login() {
     const fallbackUser = role === "admin"
@@ -125,7 +132,7 @@ export function App() {
             <div className="flex items-center gap-2">
               <div className="hidden items-center gap-2 rounded-full border border-white/50 bg-white/50 px-3 py-2 text-xs font-semibold text-campus backdrop-blur md:flex dark:border-white/10 dark:bg-white/10 dark:text-emerald-300">
                 <Database size={15} />
-                {isSupabaseFrontendConfigured ? "Supabase Connected" : "Add Supabase Keys"}
+                {supabaseConfigured ? "Supabase Connected" : "Add Backend Supabase Keys"}
               </div>
               <button className="icon-button" onClick={() => setDark(!dark)} title="Toggle dark mode">
                 {dark ? <Sun size={18} /> : <Moon size={18} />}
@@ -193,7 +200,7 @@ function LoginPanel({ role, setRole, login }: { role: Role; setRole: (role: Role
         </div>
         <div className="info-panel mt-6">
           <Database size={16} className="mr-2 inline text-campus" />
-          Supabase is ready. Add your project URL, anon key, service role key, and pooled database URL in the `.env` files.
+          Supabase is ready. Add your project URL, anon key, service role key, and pooled database URL in `backend/.env`.
         </div>
       </div>
     </section>
