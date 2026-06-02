@@ -1,20 +1,21 @@
-import pg from "pg";
-import type { QueryResultRow } from "pg";
+import { supabaseAdmin, isSupabaseConfigured } from "./supabase.js";
 
-function realValue(value: string | undefined) {
-  return value && !value.includes("[PROJECT_REF]") && !value.includes("[PASSWORD]") ? value : undefined;
+export { isSupabaseConfigured as isDatabaseConfigured };
+
+export function db() {
+  if (!supabaseAdmin) {
+    throw new Error("Supabase is not configured. Set SUPABASE_URL and SUPABASE_SERVICE_ROLE_KEY in backend/.env.");
+  }
+
+  return supabaseAdmin;
 }
 
-const connectionString = realValue(process.env.DATABASE_URL) ?? realValue(process.env.SUPABASE_DB_URL);
+export function todayIso() {
+  return new Date().toISOString().slice(0, 10);
+}
 
-export const isDatabaseConfigured = Boolean(connectionString);
-
-export const pool = new pg.Pool({
-  connectionString,
-  ssl: process.env.DATABASE_SSL === "false" ? false : { rejectUnauthorized: false }
-});
-
-export async function query<T extends QueryResultRow = QueryResultRow>(text: string, params: unknown[] = []) {
-  const result = await pool.query<T>(text, params);
-  return result;
+export function daysAgoIso(days: number) {
+  const date = new Date();
+  date.setDate(date.getDate() - days);
+  return date.toISOString().slice(0, 10);
 }

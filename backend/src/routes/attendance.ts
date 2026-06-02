@@ -1,6 +1,6 @@
 import { Router } from "express";
 import { z } from "zod";
-import { query } from "../db.js";
+import { daysAgoIso, db, todayIso } from "../db.js";
 import { requireAuth, requireRole } from "../middleware/auth.js";
 import { isInsideGeofence } from "../services/geofence.js";
 import { audit } from "../services/audit.js";
@@ -16,27 +16,27 @@ const punchSchema = z.object({
 });
 
 async function getStudentId(userId: string) {
-  const result = await query<{ id: string }>("select id from students where user_id = $1", [userId]);
-  return result.rows[0]?.id;
+  const { data } = await db().from("students").select("id").eq("user_id", userId).maybeSingle();
+  return data?.id;
 }
 
 async function validateAttendanceRequest(req: AuthedRequest, latitude: number, longitude: number) {
-  const settings = await query<{
-    geofence_lat: string;
-    geofence_long: string;
-    radius_meters: number;
-    allowed_ip_ranges: string[];
-    vpn_endpoints: string[];
-    gateway_identifiers: string[];
-    security_settings: {
-      vpnDetection: boolean;
-      proxyDetection: boolean;
-      deviceRestrictions: boolean;
-      duplicateControls: boolean;
-    };
-  }>(`select geofence_lat, geofence_long, radius_meters, allowed_ip_ranges, vpn_endpoints,
-      gateway_identifiers, security_settings from settings where id = 1`);
-  const row = settings.rows[0];
+  const { data: row } = await db()
+    .from("settings")
+    .select("geofence_lat, geofence_long, radius_meters, allowed_ip_ranges, vpn_endpoints, gateway_identifiers, security_settings")
+    .eq("id", 1)
+    .single();
+
+  if (!row) {
+    return { ok: false as const, message: "Attendance settings are not configured." };
+  }
+
+  const security = row.security_settings as {
+    vpnDetection: boolean;
+    proxyDetection: boolean;
+    deviceRestrictions: boolean;
+    duplicateControls: boolean;
+  };
   const inside = isInsideGeofence(
     latitude,
     longitude,
@@ -53,10 +53,10 @@ async function validateAttendanceRequest(req: AuthedRequest, latitude: number, l
   }
 
   const network = verifyNetwork(req, {
-    allowedIpRanges: row.allowed_ip_ranges,
-    vpnEndpoints: row.vpn_endpoints,
-    gatewayIdentifiers: row.gateway_identifiers,
-    security: row.security_settings
+    allowedIpRanges: row.allowed_ip_ranges as string[],
+    vpnEndpoints: row.vpn_endpoints as string[],
+    gatewayIdentifiers: row.gateway_identifiers as string[],
+    security
   });
 
   if (!network.ok) {
@@ -64,30 +64,37 @@ async function validateAttendanceRequest(req: AuthedRequest, latitude: number, l
   }
 
   const deviceId = getDeviceId(req);
-  if (row.security_settings.deviceRestrictions && !deviceId) {
+  if (security.deviceRestrictions && !deviceId) {
     return { ok: false as const, message: "Attendance cannot be marked from an unverified device.", network };
   }
 
-  return { ok: true as const, network, deviceId, security: row.security_settings };
+  return { ok: true as const, network, deviceId, security };
 }
 
 async function validateDeviceSession(userId: string, deviceId: string | null, enabled: boolean) {
   if (!enabled || !deviceId) return true;
 
-  const existing = await query<{ device_id: string }>(
-    "select device_id from device_sessions where user_id = $1 and revoked_at is null order by last_seen_at desc limit 1",
-    [userId]
-  );
+  const { data: existing } = await db()
+    .from("device_sessions")
+    .select("device_id")
+    .eq("user_id", userId)
+    .is("revoked_at", null)
+    .order("last_seen_at", { ascending: false })
+    .limit(1)
+    .maybeSingle();
 
-  if (existing.rows[0] && existing.rows[0].device_id !== deviceId) return false;
+  if (existing && existing.device_id !== deviceId) return false;
 
-  await query(
-    `insert into device_sessions (user_id, device_id, last_seen_at)
-     values ($1, $2, now())
-     on conflict (user_id, device_id) do update set last_seen_at = now(), revoked_at = null`,
-    [userId, deviceId]
-  );
+  await db()
+    .from("device_sessions")
+    .upsert({ user_id: userId, device_id: deviceId, last_seen_at: new Date().toISOString(), revoked_at: null }, {
+      onConflict: "user_id,device_id"
+    });
   return true;
+}
+
+function attendanceStatus() {
+  return new Date().toTimeString().slice(0, 5) > "09:30" ? "late" : "present";
 }
 
 attendanceRouter.use(requireAuth);
@@ -112,26 +119,21 @@ attendanceRouter.post("/punch-in", requireRole("student"), async (req: AuthedReq
   const studentId = await getStudentId(req.user!.id);
   if (!studentId) return res.status(404).json({ message: "Student profile not found" });
 
-  const inserted = await query(
-    `insert into attendance (
-       student_id, punch_in, latitude, longitude, network_verification_status,
-       device_identifier, ip_address, status, fraud_flags
-     )
-     values ($1, now(), $2, $3, $4, $5, $6, case when now()::time > '09:30' then 'late' else 'present' end, $7)
-     on conflict (student_id, attendance_date) do nothing
-     returning id`,
-    [
-      studentId,
-      latitude,
-      longitude,
-      validation.network.status,
-      validation.deviceId,
-      validation.network.ipAddress,
-      JSON.stringify({ flags: validation.network.fraudFlags, accuracy })
-    ]
-  );
+  const { error } = await db().from("attendance").insert({
+    student_id: studentId,
+    attendance_date: todayIso(),
+    punch_in: new Date().toISOString(),
+    latitude,
+    longitude,
+    network_verification_status: validation.network.status,
+    device_identifier: validation.deviceId,
+    ip_address: validation.network.ipAddress,
+    status: attendanceStatus(),
+    fraud_flags: { flags: validation.network.fraudFlags, accuracy }
+  });
 
-  if (!inserted.rowCount) return res.status(409).json({ message: "Attendance already punched in today." });
+  if (error?.code === "23505") return res.status(409).json({ message: "Attendance already punched in today." });
+  if (error) throw error;
   await audit(req.user!.id, "punch_in", { latitude, longitude, deviceId: validation.deviceId, network: validation.network }, req.ip);
   res.status(201).json({ message: "Punch In Success" });
 });
@@ -154,44 +156,49 @@ attendanceRouter.post("/punch-out", requireRole("student"), async (req: AuthedRe
   }
 
   const studentId = await getStudentId(req.user!.id);
-  const updated = await query(
-    `update attendance
-     set punch_out = now(),
-         total_hours = round(extract(epoch from (now() - punch_in)) / 3600, 2),
-         latitude = $2,
-         longitude = $3,
-         network_verification_status = $4,
-         device_identifier = $5,
-         ip_address = $6,
-         fraud_flags = $7
-     where student_id = $1 and attendance_date = current_date and punch_in is not null and punch_out is null
-     returning id`,
-    [
-      studentId,
+  const { data: active } = await db()
+    .from("attendance")
+    .select("id, punch_in")
+    .eq("student_id", studentId)
+    .eq("attendance_date", todayIso())
+    .not("punch_in", "is", null)
+    .is("punch_out", null)
+    .maybeSingle();
+
+  if (!active) return res.status(409).json({ message: "Punch out requires an active punch in." });
+
+  const punchOut = new Date();
+  const totalHours = Math.round(((punchOut.getTime() - new Date(active.punch_in).getTime()) / 3600000) * 100) / 100;
+  const { error } = await db()
+    .from("attendance")
+    .update({
+      punch_out: punchOut.toISOString(),
+      total_hours: totalHours,
       latitude,
       longitude,
-      validation.network.status,
-      validation.deviceId,
-      validation.network.ipAddress,
-      JSON.stringify({ flags: validation.network.fraudFlags, accuracy })
-    ]
-  );
+      network_verification_status: validation.network.status,
+      device_identifier: validation.deviceId,
+      ip_address: validation.network.ipAddress,
+      fraud_flags: { flags: validation.network.fraudFlags, accuracy }
+    })
+    .eq("id", active.id);
 
-  if (!updated.rowCount) return res.status(409).json({ message: "Punch out requires an active punch in." });
+  if (error) throw error;
   await audit(req.user!.id, "punch_out", { latitude, longitude, deviceId: validation.deviceId, network: validation.network }, req.ip);
   res.json({ message: "Punch Out Success" });
 });
 
 attendanceRouter.get("/history", requireRole("student"), async (req: AuthedRequest, res) => {
   const range = String(req.query.range ?? "monthly");
-  const interval = range === "daily" ? "1 day" : range === "weekly" ? "7 days" : "30 days";
+  const days = range === "daily" ? 1 : range === "weekly" ? 7 : 30;
   const studentId = await getStudentId(req.user!.id);
-  const records = await query(
-    `select attendance_date, punch_in, punch_out, total_hours, status, network_verification_status
-     from attendance
-     where student_id = $1 and attendance_date >= current_date - $2::interval
-     order by attendance_date desc`,
-    [studentId, interval]
-  );
-  res.json(records.rows);
+  const { data: records, error } = await db()
+    .from("attendance")
+    .select("attendance_date, punch_in, punch_out, total_hours, status, network_verification_status")
+    .eq("student_id", studentId)
+    .gte("attendance_date", daysAgoIso(days))
+    .order("attendance_date", { ascending: false });
+
+  if (error) throw error;
+  res.json(records);
 });

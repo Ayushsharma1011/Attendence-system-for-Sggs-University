@@ -2,7 +2,9 @@ import axios from "axios";
 
 export function getApiBaseUrl() {
   if (import.meta.env.VITE_API_URL) return import.meta.env.VITE_API_URL;
-  if (window.location.port === "5173") return `${window.location.protocol}//${window.location.hostname}:4000/api`;
+  if (["localhost", "127.0.0.1"].includes(window.location.hostname)) {
+    return `${window.location.protocol}//${window.location.hostname}:4000/api`;
+  }
   return "/api";
 }
 

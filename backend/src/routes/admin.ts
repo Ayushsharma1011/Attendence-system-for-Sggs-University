@@ -1,7 +1,7 @@
 import { Router } from "express";
 import bcrypt from "bcryptjs";
 import { z } from "zod";
-import { query } from "../db.js";
+import { daysAgoIso, db, todayIso } from "../db.js";
 import { requireAuth, requireRole } from "../middleware/auth.js";
 import { audit } from "../services/audit.js";
 import type { AuthedRequest } from "../types.js";
@@ -12,39 +12,60 @@ adminRouter.use(requireAuth, requireRole("admin"));
 
 adminRouter.get("/summary", async (_req, res) => {
   const [students, classes, present] = await Promise.all([
-    query<{ count: number }>("select count(*)::int as count from students"),
-    query<{ count: number }>("select count(*)::int as count from classes"),
-    query<{ count: number }>("select count(*)::int as count from attendance where attendance_date = current_date and status in ('present', 'late')")
+    db().from("students").select("id", { count: "exact", head: true }),
+    db().from("classes").select("id", { count: "exact", head: true }),
+    db()
+      .from("attendance")
+      .select("id", { count: "exact", head: true })
+      .eq("attendance_date", todayIso())
+      .in("status", ["present", "late"])
   ]);
   res.json({
-    students: students.rows[0].count,
-    classes: classes.rows[0].count,
-    presentToday: present.rows[0].count
+    students: students.count ?? 0,
+    classes: classes.count ?? 0,
+    presentToday: present.count ?? 0
   });
 });
 
 adminRouter.get("/classes", async (_req, res) => {
-  const result = await query("select id, class_name from classes order by class_name");
-  res.json(result.rows);
+  const { data, error } = await db().from("classes").select("id, class_name").order("class_name");
+  if (error) throw error;
+  res.json(data);
 });
 
 adminRouter.post("/classes", async (req: AuthedRequest, res) => {
   const parsed = z.object({ className: z.string().min(2) }).safeParse(req.body);
   if (!parsed.success) return res.status(400).json({ message: "Class name is required" });
-  const result = await query("insert into classes (class_name) values ($1) returning id, class_name", [parsed.data.className]);
+  const { data, error } = await db()
+    .from("classes")
+    .insert({ class_name: parsed.data.className })
+    .select("id, class_name")
+    .single();
+  if (error) throw error;
   await audit(req.user!.id, "class_created", parsed.data, req.ip);
-  res.status(201).json(result.rows[0]);
+  res.status(201).json(data);
 });
 
 adminRouter.get("/students", async (_req, res) => {
-  const result = await query(
-    `select s.id, u.name, s.roll_number, s.registration_number, c.class_name, s.mobile, s.email
-     from students s
-     join users u on u.id = s.user_id
-     join classes c on c.id = s.class_id
-     order by c.class_name, s.roll_number`
-  );
-  res.json(result.rows);
+  const { data, error } = await db()
+    .from("students")
+    .select("id, roll_number, registration_number, mobile, email, users(name), classes(class_name)")
+    .order("roll_number");
+  if (error) throw error;
+
+  res.json(data.map((student) => {
+    const user = Array.isArray(student.users) ? student.users[0] : student.users;
+    const cls = Array.isArray(student.classes) ? student.classes[0] : student.classes;
+    return {
+      id: student.id,
+      name: user?.name,
+      roll_number: student.roll_number,
+      registration_number: student.registration_number,
+      class_name: cls?.class_name,
+      mobile: student.mobile,
+      email: student.email
+    };
+  }));
 });
 
 adminRouter.post("/students", async (req: AuthedRequest, res) => {
@@ -60,55 +81,101 @@ adminRouter.post("/students", async (req: AuthedRequest, res) => {
   if (!parsed.success) return res.status(400).json({ message: "Invalid student payload" });
 
   const passwordHash = await bcrypt.hash(parsed.data.password, 12);
-  const user = await query<{ id: string }>(
-    "insert into users (role, name, email, password_hash) values ('student', $1, $2, $3) returning id",
-    [parsed.data.name, parsed.data.email, passwordHash]
-  );
-  const student = await query(
-    `insert into students (user_id, roll_number, registration_number, class_id, mobile, email)
-     values ($1, $2, $3, $4, $5, $6) returning id`,
-    [user.rows[0].id, parsed.data.rollNumber, parsed.data.registrationNumber, parsed.data.classId, parsed.data.mobile, parsed.data.email]
-  );
-  await audit(req.user!.id, "student_created", { studentId: student.rows[0].id }, req.ip);
-  res.status(201).json(student.rows[0]);
+  const { data: user, error: userError } = await db()
+    .from("users")
+    .insert({ role: "student", name: parsed.data.name, email: parsed.data.email, password_hash: passwordHash })
+    .select("id")
+    .single();
+  if (userError) throw userError;
+
+  const { data: student, error: studentError } = await db()
+    .from("students")
+    .insert({
+      user_id: user.id,
+      roll_number: parsed.data.rollNumber,
+      registration_number: parsed.data.registrationNumber,
+      class_id: parsed.data.classId,
+      mobile: parsed.data.mobile,
+      email: parsed.data.email
+    })
+    .select("id")
+    .single();
+  if (studentError) throw studentError;
+
+  await audit(req.user!.id, "student_created", { studentId: student.id }, req.ip);
+  res.status(201).json(student);
 });
 
 adminRouter.get("/attendance", async (req, res) => {
-  const result = await query(
-    `select u.name, s.roll_number, c.class_name, a.attendance_date, a.punch_in, a.punch_out,
-      a.total_hours, a.status, a.network_verification_status, a.device_identifier, a.ip_address
-     from attendance a
-     join students s on s.id = a.student_id
-     join users u on u.id = s.user_id
-     join classes c on c.id = s.class_id
-     where ($1::date is null or a.attendance_date = $1::date)
-       and ($2::uuid is null or c.id = $2::uuid)
-     order by a.attendance_date desc, u.name`,
-    [req.query.date || null, req.query.classId || null]
-  );
-  res.json(result.rows);
+  let request = db()
+    .from("attendance")
+    .select(`
+      attendance_date, punch_in, punch_out, total_hours, status,
+      network_verification_status, device_identifier, ip_address,
+      students(roll_number, users(name), classes(id, class_name))
+    `)
+    .order("attendance_date", { ascending: false });
+
+  if (req.query.date) request = request.eq("attendance_date", String(req.query.date));
+  const { data, error } = await request;
+  if (error) throw error;
+
+  const classId = req.query.classId ? String(req.query.classId) : null;
+  res.json(data
+    .filter((record) => {
+      const student = Array.isArray(record.students) ? record.students[0] : record.students;
+      const cls = Array.isArray(student?.classes) ? student?.classes[0] : student?.classes;
+      return !classId || cls?.id === classId;
+    })
+    .map((record) => {
+      const student = Array.isArray(record.students) ? record.students[0] : record.students;
+      const user = Array.isArray(student?.users) ? student?.users[0] : student?.users;
+      const cls = Array.isArray(student?.classes) ? student?.classes[0] : student?.classes;
+      return {
+        name: user?.name,
+        roll_number: student?.roll_number,
+        class_name: cls?.class_name,
+        attendance_date: record.attendance_date,
+        punch_in: record.punch_in,
+        punch_out: record.punch_out,
+        total_hours: record.total_hours,
+        status: record.status,
+        network_verification_status: record.network_verification_status,
+        device_identifier: record.device_identifier,
+        ip_address: record.ip_address
+      };
+    }));
 });
 
 adminRouter.get("/reports", async (req, res) => {
   const range = String(req.query.range ?? "monthly");
-  const interval = range === "daily" ? "1 day" : range === "weekly" ? "7 days" : range === "semester" ? "180 days" : "30 days";
-  const result = await query(
-    `select a.attendance_date, c.class_name, count(*)::int as marked,
-      count(*) filter (where a.status = 'late')::int as late
-     from attendance a
-     join students s on s.id = a.student_id
-     join classes c on c.id = s.class_id
-     where a.attendance_date >= current_date - $1::interval
-     group by a.attendance_date, c.class_name
-     order by a.attendance_date desc`,
-    [interval]
-  );
-  res.json(result.rows);
+  const days = range === "daily" ? 1 : range === "weekly" ? 7 : range === "semester" ? 180 : 30;
+  const { data, error } = await db()
+    .from("attendance")
+    .select("attendance_date, status, students(classes(class_name))")
+    .gte("attendance_date", daysAgoIso(days))
+    .order("attendance_date", { ascending: false });
+  if (error) throw error;
+
+  const grouped = new Map<string, { attendance_date: string; class_name: string; marked: number; late: number }>();
+  for (const record of data) {
+    const student = Array.isArray(record.students) ? record.students[0] : record.students;
+    const cls = Array.isArray(student?.classes) ? student?.classes[0] : student?.classes;
+    const className = cls?.class_name ?? "Unknown";
+    const key = `${record.attendance_date}:${className}`;
+    const current = grouped.get(key) ?? { attendance_date: record.attendance_date, class_name: className, marked: 0, late: 0 };
+    current.marked += 1;
+    if (record.status === "late") current.late += 1;
+    grouped.set(key, current);
+  }
+
+  res.json(Array.from(grouped.values()));
 });
 
 adminRouter.get("/settings", async (_req, res) => {
-  const result = await query("select * from settings where id = 1");
-  res.json(result.rows[0]);
+  const { data, error } = await db().from("settings").select("*").eq("id", 1).single();
+  if (error) throw error;
+  res.json(data);
 });
 
 adminRouter.put("/settings", async (req: AuthedRequest, res) => {
@@ -133,25 +200,26 @@ adminRouter.put("/settings", async (req: AuthedRequest, res) => {
   if (!parsed.success) return res.status(400).json({ message: "Invalid settings payload" });
 
   const s = parsed.data;
-  const result = await query(
-    `update settings set geofence_lat = $1, geofence_long = $2, radius_meters = $3,
-      allowed_ip_ranges = $4, vpn_endpoints = $5, gateway_identifiers = $6, security_settings = $7,
-      punch_in_start = $8, punch_in_end = $9, punch_out_start = $10, punch_out_end = $11, updated_at = now()
-     where id = 1 returning *`,
-    [
-      s.geofenceLat,
-      s.geofenceLong,
-      s.radiusMeters,
-      JSON.stringify(s.allowedIpRanges),
-      JSON.stringify(s.vpnEndpoints),
-      JSON.stringify(s.gatewayIdentifiers),
-      JSON.stringify(s.securitySettings),
-      s.punchInStart,
-      s.punchInEnd,
-      s.punchOutStart,
-      s.punchOutEnd
-    ]
-  );
+  const { data, error } = await db()
+    .from("settings")
+    .update({
+      geofence_lat: s.geofenceLat,
+      geofence_long: s.geofenceLong,
+      radius_meters: s.radiusMeters,
+      allowed_ip_ranges: s.allowedIpRanges,
+      vpn_endpoints: s.vpnEndpoints,
+      gateway_identifiers: s.gatewayIdentifiers,
+      security_settings: s.securitySettings,
+      punch_in_start: s.punchInStart,
+      punch_in_end: s.punchInEnd,
+      punch_out_start: s.punchOutStart,
+      punch_out_end: s.punchOutEnd,
+      updated_at: new Date().toISOString()
+    })
+    .eq("id", 1)
+    .select("*")
+    .single();
+  if (error) throw error;
   await audit(req.user!.id, "settings_updated", s, req.ip);
-  res.json(result.rows[0]);
+  res.json(data);
 });

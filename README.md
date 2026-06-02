@@ -6,7 +6,7 @@ A full-stack attendance management system for Sri Guru Granth Sahib World Univer
 
 - Frontend: React, Vite, TypeScript, Tailwind CSS
 - Backend: Node.js, Express, TypeScript
-- Database: PostgreSQL or Supabase
+- Database: Supabase
 - Auth: JWT, bcrypt, role based access control
 - Location: Browser GPS with server-side geofence validation
 
@@ -30,12 +30,11 @@ The project uses one ready-to-edit env file:
 
 - `backend/.env`
 
-In Supabase, open **Project Settings** and copy:
+In Supabase, open **Project Settings** -> **API** and copy:
 
 - Project URL -> `SUPABASE_URL`
 - anon public key -> `SUPABASE_ANON_KEY`
 - service role key -> `SUPABASE_SERVICE_ROLE_KEY`
-- pooled Postgres connection string -> `DATABASE_URL` and `SUPABASE_DB_URL`
 
 Then run the schema in Supabase:
 
