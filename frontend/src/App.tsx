@@ -1,11 +1,15 @@
 import { useEffect, useMemo, useState } from "react";
 import {
+  Activity,
+  AlertTriangle,
   BarChart3,
   BookOpen,
   CalendarDays,
   CheckCircle2,
+  Clock3,
   Database,
   Download,
+  Fingerprint,
   GraduationCap,
   LogOut,
   MapPin,
@@ -16,8 +20,10 @@ import {
   Settings,
   ShieldCheck,
   Sun,
+  UserCheck,
   Users
 } from "lucide-react";
+import type { LucideIcon } from "lucide-react";
 import { Bar, BarChart, CartesianGrid, Cell, Pie, PieChart, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts";
 import { college } from "./data/college";
 import { api } from "./api";
@@ -34,19 +40,30 @@ type User = {
 type NavSection = "Dashboard" | "Classes" | "Students" | "Mark Attendance" | "Attendance" | "Reports" | "Settings";
 
 const attendanceTrend = [
-  { day: "Mon", present: 182 },
-  { day: "Tue", present: 194 },
-  { day: "Wed", present: 176 },
-  { day: "Thu", present: 201 },
-  { day: "Fri", present: 188 }
+  { day: "Mon", present: 182, late: 9 },
+  { day: "Tue", present: 194, late: 11 },
+  { day: "Wed", present: 176, late: 15 },
+  { day: "Thu", present: 201, late: 8 },
+  { day: "Fri", present: 188, late: 12 }
 ];
 
-const classRows = ["MCA 1st Semester", "MCA 2nd Semester", "BCA 1st Semester", "BCA 2nd Semester"];
+const classRows = [
+  { name: "MCA 1st Semester", total: 52, marked: 47, mentor: "Dr. Jaspreet Kaur" },
+  { name: "MCA 2nd Semester", total: 48, marked: 42, mentor: "Prof. Harmeet Singh" },
+  { name: "BCA 1st Semester", total: 64, marked: 58, mentor: "Dr. Navjot Kaur" },
+  { name: "BCA 2nd Semester", total: 56, marked: 49, mentor: "Prof. Arvinder Singh" }
+];
 const attendanceRows = [
   ["Amanpreet Kaur", "mca23001", "MCA 1st Semester", "09:12 AM", "Present"],
   ["Gurkirat Singh", "mca23002", "MCA 1st Semester", "09:38 AM", "Late"],
   ["Navdeep Kaur", "bca23007", "BCA 1st Semester", "09:08 AM", "Present"],
   ["Harnoor Singh", "bca23012", "BCA 2nd Semester", "-", "Absent"]
+];
+const studentHistory = [
+  { day: "Today", time: "09:12 AM", out: "Pending", hours: "-", status: "Present" },
+  { day: "Yesterday", time: "09:06 AM", out: "03:54 PM", hours: "6.8h", status: "Present" },
+  { day: "29 May 2026", time: "09:18 AM", out: "04:02 PM", hours: "6.7h", status: "Present" },
+  { day: "28 May 2026", time: "09:42 AM", out: "03:48 PM", hours: "6.1h", status: "Late" }
 ];
 
 const adminNavItems = [
@@ -158,28 +175,33 @@ export function App() {
 
 function LoginPanel({ role, setRole, login }: { role: Role; setRole: (role: Role) => void; login: () => void }) {
   return (
-    <section className="mx-auto grid max-w-7xl gap-8 px-4 py-8 lg:grid-cols-[1.1fr_0.9fr]">
-      <div className="hero-card relative min-h-[620px] overflow-hidden text-white">
+    <section className="mx-auto grid max-w-7xl gap-6 px-4 py-6 lg:grid-cols-[1.15fr_0.85fr]">
+      <div className="hero-card relative min-h-[640px] overflow-hidden text-white">
         <img src={college.heroImage} alt="SGGSWU campus" className="absolute inset-0 h-full w-full object-cover opacity-90" />
-        <div className="absolute inset-0 bg-gradient-to-t from-black/80 via-black/40 to-emerald-950/20" />
-        <div className="relative flex h-full flex-col justify-end p-6 sm:p-10">
-          <p className="mb-3 max-w-xl text-sm uppercase tracking-[0.24em] text-saffron">Smart campus attendance</p>
+        <div className="absolute inset-0 bg-gradient-to-t from-black/85 via-black/45 to-emerald-950/20" />
+        <div className="relative flex h-full flex-col justify-between p-6 sm:p-10">
+          <div className="flex flex-wrap gap-2">
+            <span className="hero-badge"><Fingerprint size={15} /> Biometric-ready flow</span>
+            <span className="hero-badge"><MapPin size={15} /> Campus geofence</span>
+            <span className="hero-badge"><Network size={15} /> Network verified</span>
+          </div>
+          <div>
+          <p className="mb-3 max-w-xl text-sm uppercase text-saffron">Smart campus attendance</p>
           <h1 className="max-w-3xl text-4xl font-bold leading-tight sm:text-6xl">{college.name}</h1>
           <p className="mt-4 max-w-2xl text-base text-white/85">{college.overview}</p>
-          <div className="mt-6 grid gap-3 sm:grid-cols-3">
-            {college.facilities.map((item) => (
-              <div key={item} className="glass-chip">
-                {item}
-              </div>
-            ))}
+          <div className="mt-7 grid gap-3 sm:grid-cols-3">
+            <div className="glass-chip"><span>188</span> present today</div>
+            <div className="glass-chip"><span>12</span> late arrivals</div>
+            <div className="glass-chip"><span>50m</span> geofence radius</div>
+          </div>
           </div>
         </div>
       </div>
 
-      <div className="glass-panel self-start p-6">
+      <div className="glass-panel self-start p-6 lg:sticky lg:top-24">
         <div className="mb-5">
           <p className="text-sm text-campus dark:text-emerald-300">{college.helpline} | {college.mobile}</p>
-          <h2 className="mt-2 text-2xl font-semibold">Sign in</h2>
+          <h2 className="mt-2 text-2xl font-semibold">Attendance Portal</h2>
         </div>
         <div className="segmented mb-5 grid grid-cols-2 p-1">
           {(["admin", "student"] as Role[]).map((item) => (
@@ -195,8 +217,8 @@ function LoginPanel({ role, setRole, login }: { role: Role; setRole: (role: Role
         <button onClick={login} className="primary-button mt-5 flex w-full items-center justify-center gap-2">
           <ShieldCheck size={18} /> Continue
         </button>
-        <div className="mt-6 grid gap-3 text-sm text-zinc-600 dark:text-zinc-300">
-          {college.circulars.map((item) => <p key={item} className="border-l-2 border-saffron pl-3">{item}</p>)}
+        <div className="mt-6 grid gap-3">
+          <RolePreviewCard activeRole={role} />
         </div>
         <div className="info-panel mt-6">
           <Database size={16} className="mr-2 inline text-campus" />
@@ -204,6 +226,34 @@ function LoginPanel({ role, setRole, login }: { role: Role; setRole: (role: Role
         </div>
       </div>
     </section>
+  );
+}
+
+function RolePreviewCard({ activeRole }: { activeRole: Role }) {
+  const items = activeRole === "admin"
+    ? [
+        ["Live roll call", "Class-wise status and late marks"],
+        ["Student records", "Manage classes and enrolled students"],
+        ["Security controls", "Geofence, network, and device policy"]
+      ]
+    : [
+        ["One-tap punch", "Check in and check out from campus"],
+        ["Daily status", "Today, monthly percentage, and hours"],
+        ["History", "Recent attendance timeline"]
+      ];
+
+  return (
+    <>
+      {items.map(([title, detail]) => (
+        <div key={title} className="preview-row">
+          <CheckCircle2 size={17} />
+          <div>
+            <p className="font-semibold">{title}</p>
+            <p>{detail}</p>
+          </div>
+        </div>
+      ))}
+    </>
   );
 }
 
@@ -218,10 +268,13 @@ function Dashboard({
 }) {
   const [activeSection, setActiveSection] = useState<NavSection>("Dashboard");
   const navItems = user.role === "admin" ? adminNavItems : studentNavItems;
+  const now = new Date();
+  const dateLabel = now.toLocaleDateString("en-IN", { weekday: "long", day: "2-digit", month: "short", year: "numeric" });
+  const timeLabel = now.toLocaleTimeString("en-IN", { hour: "2-digit", minute: "2-digit" });
 
   return (
-    <section className="mx-auto grid max-w-7xl gap-5 px-4 py-6 lg:grid-cols-[240px_1fr]">
-      <aside className="glass-panel p-4">
+    <section className="mx-auto grid max-w-7xl gap-5 px-4 py-6 lg:grid-cols-[248px_1fr]">
+      <aside className="glass-panel sidebar-panel p-4">
         <div className="mb-4 border-b border-white/40 pb-4 dark:border-white/10">
           <p className="text-xs font-semibold uppercase text-zinc-500 dark:text-zinc-400">{user.role} area</p>
           <p className="mt-1 text-sm font-semibold">{user.email}</p>
@@ -239,12 +292,16 @@ function Dashboard({
       </aside>
 
       <div className="space-y-5">
-        <div className="grid gap-5 xl:grid-cols-[1fr_360px]">
-          <section className="glass-panel p-5">
+        <div className="grid gap-5 xl:grid-cols-[1fr_380px]">
+          <section className="glass-panel dashboard-hero p-5">
             <div className="flex flex-wrap items-start justify-between gap-3">
               <div>
                 <p className="text-sm text-zinc-500 dark:text-zinc-400">{user.role === "admin" ? "Admin dashboard" : "Student dashboard"}</p>
                 <h2 className="text-3xl font-semibold">{user.name}</h2>
+                <div className="mt-3 flex flex-wrap gap-2 text-sm">
+                  <span className="soft-chip"><CalendarDays size={15} /> {dateLabel}</span>
+                  <span className="soft-chip"><Clock3 size={15} /> {timeLabel}</span>
+                </div>
               </div>
               <div className="status-pill">
                 <MapPin size={17} /> {college.coordinates.radius}m campus geofence
@@ -268,17 +325,21 @@ function Dashboard({
 
 function AdminControlPanel() {
   return (
-    <section className="glass-panel p-5">
+    <section className="glass-panel p-5 ops-panel">
       <h3 className="mb-4 text-lg font-semibold">Admin Control</h3>
-      <div className="grid gap-3">
-        <div className="info-panel">
-          <Users size={16} className="mr-2 inline text-campus" />
-          Manage students, classes, reports, geofence, campus network, and device rules.
+      <div className="grid gap-3 text-sm">
+        <div className="control-row">
+          <span><UserCheck size={17} /> Present</span>
+          <strong>188</strong>
         </div>
-        <SettingsPanel
-          title="Today"
-          rows={["188 students marked", "12 late arrivals", "4 classes active"]}
-        />
+        <div className="control-row">
+          <span><AlertTriangle size={17} /> Late marks</span>
+          <strong>12</strong>
+        </div>
+        <div className="control-row">
+          <span><Activity size={17} /> Live classes</span>
+          <strong>4</strong>
+        </div>
       </div>
     </section>
   );
@@ -292,11 +353,17 @@ function StudentPunchPanel({
   punch: (type: "punch-in" | "punch-out") => void;
 }) {
   return (
-    <section className="glass-panel p-5">
-      <h3 className="mb-4 text-lg font-semibold">Mark Attendance</h3>
-      <div className="info-panel">
-        <Network size={16} className="mr-2 inline text-campus" />
-        GPS, campus geofence, device ID, and approved network checks run before attendance is saved.
+    <section className="glass-panel punch-panel p-5">
+      <div className="mb-4 flex items-center justify-between gap-3">
+        <div>
+          <p className="text-sm text-zinc-500 dark:text-zinc-400">Today status</p>
+          <h3 className="text-xl font-semibold">Present</h3>
+        </div>
+        <div className="attendance-ring">86%</div>
+      </div>
+      <div className="check-timeline">
+        <div><span /> Punch In <strong>09:12 AM</strong></div>
+        <div><span /> Punch Out <strong>Pending</strong></div>
       </div>
       <div className="mt-4 grid grid-cols-2 gap-3">
         <button onClick={() => punch("punch-in")} className="action-button bg-campus"><CheckCircle2 size={18} /> Punch In</button>
@@ -308,14 +375,25 @@ function StudentPunchPanel({
 }
 
 function Stats({ role }: { role: Role }) {
-  const stats = role === "admin"
-    ? [["8300+", "Students"], ["4", "Active Classes"], ["188", "Present Today"], ["12", "Late Marks"]]
-    : [["86%", "Attendance"], ["Present", "Today"], ["9:12 AM", "Punch In"], ["6.8h", "Avg Hours"]];
+  const stats: { value: string; label: string; Icon: LucideIcon }[] = role === "admin"
+    ? [
+        { value: "8300+", label: "Students", Icon: Users },
+        { value: "4", label: "Active Classes", Icon: BookOpen },
+        { value: "188", label: "Present Today", Icon: UserCheck },
+        { value: "12", label: "Late Marks", Icon: AlertTriangle }
+      ]
+    : [
+        { value: "86%", label: "Attendance", Icon: Activity },
+        { value: "Present", label: "Today", Icon: CheckCircle2 },
+        { value: "9:12 AM", label: "Punch In", Icon: Clock3 },
+        { value: "6.8h", label: "Avg Hours", Icon: CalendarDays }
+      ];
   return (
     <div className="mt-5 grid gap-3 sm:grid-cols-4">
-      {stats.map(([value, label]) => (
+      {stats.map(({ value, label, Icon }) => (
         <div key={label} className="stat-card">
-          <p className="text-2xl font-semibold">{value}</p>
+          <div className="stat-icon"><Icon size={18} /></div>
+          <p className="mt-3 text-2xl font-semibold">{value}</p>
           <p className="text-sm text-zinc-500 dark:text-zinc-400">{label}</p>
         </div>
       ))}
@@ -370,7 +448,11 @@ function AdminAttendanceWorkspace() {
             <tbody>
               {attendanceRows.map((row) => (
                 <tr key={row.join("-")} className="table-row">
-                  {row.map((cell) => <td key={cell} className="py-3">{cell}</td>)}
+                  {row.map((cell, index) => (
+                    <td key={cell} className="py-3">
+                      {index === 4 ? <StatusBadge status={cell} /> : cell}
+                    </td>
+                  ))}
                 </tr>
               ))}
             </tbody>
@@ -402,10 +484,16 @@ function ClassesWorkspace() {
         <button className="primary-button flex items-center gap-2 px-4"><Plus size={17} /> Add Class</button>
       </div>
       <div className="grid gap-3 md:grid-cols-2">
-        {classRows.map((className, index) => (
-          <div key={className} className="mini-panel">
-            <p className="font-semibold">{className}</p>
-            <p className="mt-1 text-sm text-zinc-500 dark:text-zinc-400">{42 + index * 8} students enrolled</p>
+        {classRows.map((classItem) => (
+          <div key={classItem.name} className="class-card">
+            <div className="flex items-start justify-between gap-3">
+              <div>
+                <p className="font-semibold">{classItem.name}</p>
+                <p className="mt-1 text-sm text-zinc-500 dark:text-zinc-400">{classItem.mentor}</p>
+              </div>
+              <span className="status-pill">{classItem.marked}/{classItem.total}</span>
+            </div>
+            <div className="progress-track mt-4"><span style={{ width: `${Math.round((classItem.marked / classItem.total) * 100)}%` }} /></div>
           </div>
         ))}
       </div>
@@ -476,10 +564,19 @@ function StudentWorkspace() {
   return (
     <div className="grid gap-5 xl:grid-cols-[1fr_360px]">
       <section className="glass-panel p-5">
-        <h3 className="mb-4 text-lg font-semibold">Attendance History</h3>
+        <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
+          <h3 className="text-lg font-semibold">Attendance History</h3>
+          <span className="status-pill"><Activity size={16} /> Monthly 86%</span>
+        </div>
         <div className="grid gap-3">
-          {["Today | Punch In 09:12 AM | Punch Out pending | Present", "Yesterday | 09:06 AM - 03:54 PM | 6.8 hours", "29 May 2026 | 09:18 AM - 04:02 PM | 6.7 hours"].map((item) => (
-            <div key={item} className="history-item">{item}</div>
+          {studentHistory.map((item) => (
+            <div key={item.day} className="history-item attendance-history-row">
+              <div>
+                <p className="font-semibold">{item.day}</p>
+                <p className="text-xs text-zinc-500 dark:text-zinc-400">{item.time} - {item.out} | {item.hours}</p>
+              </div>
+              <StatusBadge status={item.status} />
+            </div>
           ))}
         </div>
       </section>
@@ -501,6 +598,7 @@ function Charts() {
             <YAxis />
             <Tooltip />
             <Bar dataKey="present" fill="#1f7a55" radius={[4, 4, 0, 0]} />
+            <Bar dataKey="late" fill="#d89222" radius={[4, 4, 0, 0]} />
           </BarChart>
         </ResponsiveContainer>
       </div>
@@ -521,4 +619,9 @@ function Charts() {
       </div>
     </section>
   );
+}
+
+function StatusBadge({ status }: { status: string }) {
+  const key = status.toLowerCase();
+  return <span className={`status-badge status-${key}`}>{status}</span>;
 }
