@@ -18,14 +18,40 @@ The project uses public details from `https://sggswu.edu.in/`: university name, 
 
 ```bash
 npm install
-cp backend/.env.example backend/.env
-cp frontend/.env.example frontend/.env
-npm run seed
 npm run dev
 ```
 
 Frontend: `http://localhost:5173`
 Backend: `http://localhost:4000`
+
+## Supabase Setup
+
+The project now includes ready-to-edit env files:
+
+- `backend/.env`
+- `frontend/.env`
+
+In Supabase, open **Project Settings** and copy:
+
+- Project URL -> `SUPABASE_URL` and `VITE_SUPABASE_URL`
+- anon public key -> `VITE_SUPABASE_ANON_KEY`
+- service role key -> `SUPABASE_SERVICE_ROLE_KEY`
+- pooled Postgres connection string -> `DATABASE_URL` and `SUPABASE_DB_URL`
+
+Then run the schema in Supabase:
+
+1. Open Supabase SQL Editor.
+2. Paste and run `database/schema.sql`.
+3. Paste and run `database/seed.sql`.
+4. Run `npm run dev`.
+
+Optional seed through Node after `DATABASE_URL` is filled:
+
+```bash
+npm run seed
+```
+
+You can check backend config at `http://localhost:4000/health`. It reports whether database and Supabase env values are configured.
 
 ## Demo Accounts
 

@@ -4,6 +4,7 @@ import {
   BookOpen,
   CalendarDays,
   CheckCircle2,
+  Database,
   Download,
   GraduationCap,
   LogOut,
@@ -20,6 +21,7 @@ import {
 import { Bar, BarChart, CartesianGrid, Cell, Pie, PieChart, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts";
 import { college } from "./data/college";
 import { api } from "./api";
+import { isSupabaseFrontendConfigured } from "./supabase";
 
 type Role = "admin" | "student";
 
@@ -28,6 +30,8 @@ type User = {
   role: Role;
   email: string;
 };
+
+type NavSection = "Dashboard" | "Classes" | "Students" | "Mark Attendance" | "Attendance" | "Reports" | "Settings";
 
 const attendanceTrend = [
   { day: "Mon", present: 182 },
@@ -45,14 +49,22 @@ const attendanceRows = [
   ["Harnoor Singh", "bca23012", "BCA 2nd Semester", "-", "Absent"]
 ];
 
-const navItems = [
+const adminNavItems = [
   { label: "Dashboard", Icon: BarChart3 },
   { label: "Classes", Icon: BookOpen },
   { label: "Students", Icon: Users },
   { label: "Attendance", Icon: CalendarDays },
   { label: "Reports", Icon: Download },
   { label: "Settings", Icon: Settings }
-];
+] satisfies { label: NavSection; Icon: typeof BarChart3 }[];
+
+const studentNavItems = [
+  { label: "Dashboard", Icon: BarChart3 },
+  { label: "Mark Attendance", Icon: CheckCircle2 },
+  { label: "Attendance", Icon: CalendarDays },
+  { label: "Reports", Icon: Download },
+  { label: "Settings", Icon: Settings }
+] satisfies { label: NavSection; Icon: typeof BarChart3 }[];
 
 export function App() {
   const [dark, setDark] = useState(false);
@@ -111,6 +123,10 @@ export function App() {
               </div>
             </div>
             <div className="flex items-center gap-2">
+              <div className="hidden items-center gap-2 rounded-full border border-white/50 bg-white/50 px-3 py-2 text-xs font-semibold text-campus backdrop-blur md:flex dark:border-white/10 dark:bg-white/10 dark:text-emerald-300">
+                <Database size={15} />
+                {isSupabaseFrontendConfigured ? "Supabase Connected" : "Add Supabase Keys"}
+              </div>
               <button className="icon-button" onClick={() => setDark(!dark)} title="Toggle dark mode">
                 {dark ? <Sun size={18} /> : <Moon size={18} />}
               </button>
@@ -175,6 +191,10 @@ function LoginPanel({ role, setRole, login }: { role: Role; setRole: (role: Role
         <div className="mt-6 grid gap-3 text-sm text-zinc-600 dark:text-zinc-300">
           {college.circulars.map((item) => <p key={item} className="border-l-2 border-saffron pl-3">{item}</p>)}
         </div>
+        <div className="info-panel mt-6">
+          <Database size={16} className="mr-2 inline text-campus" />
+          Supabase is ready. Add your project URL, anon key, service role key, and pooled database URL in the `.env` files.
+        </div>
       </div>
     </section>
   );
@@ -189,11 +209,22 @@ function Dashboard({
   message: string;
   punch: (type: "punch-in" | "punch-out") => void;
 }) {
+  const [activeSection, setActiveSection] = useState<NavSection>("Dashboard");
+  const navItems = user.role === "admin" ? adminNavItems : studentNavItems;
+
   return (
     <section className="mx-auto grid max-w-7xl gap-5 px-4 py-6 lg:grid-cols-[240px_1fr]">
       <aside className="glass-panel p-4">
-        {navItems.map(({ label, Icon }, index) => (
-            <button key={label} className={`nav-button ${index === 0 ? "nav-button-active" : ""}`}>
+        <div className="mb-4 border-b border-white/40 pb-4 dark:border-white/10">
+          <p className="text-xs font-semibold uppercase text-zinc-500 dark:text-zinc-400">{user.role} area</p>
+          <p className="mt-1 text-sm font-semibold">{user.email}</p>
+        </div>
+        {navItems.map(({ label, Icon }) => (
+          <button
+            key={label}
+            onClick={() => setActiveSection(label as NavSection)}
+            className={`nav-button ${activeSection === label ? "nav-button-active" : ""}`}
+          >
             <Icon size={17} />
             {label}
           </button>
@@ -205,7 +236,7 @@ function Dashboard({
           <section className="glass-panel p-5">
             <div className="flex flex-wrap items-start justify-between gap-3">
               <div>
-                <p className="text-sm text-zinc-500 dark:text-zinc-400">Welcome, {user.role}</p>
+                <p className="text-sm text-zinc-500 dark:text-zinc-400">{user.role === "admin" ? "Admin dashboard" : "Student dashboard"}</p>
                 <h2 className="text-3xl font-semibold">{user.name}</h2>
               </div>
               <div className="status-pill">
@@ -215,22 +246,56 @@ function Dashboard({
             <Stats role={user.role} />
           </section>
 
-          <section className="glass-panel p-5">
-            <h3 className="mb-4 text-lg font-semibold">Attendance Control</h3>
-            <div className="info-panel">
-              <Network size={16} className="mr-2 inline text-campus" />
-              Network approval is verified by the backend using campus IP ranges, VPN endpoints, and trusted gateway headers.
-            </div>
-            <div className="mt-4 grid grid-cols-2 gap-3">
-              <button onClick={() => punch("punch-in")} className="action-button bg-campus"><CheckCircle2 size={18} /> In</button>
-              <button onClick={() => punch("punch-out")} className="action-button bg-brick"><LogOut size={18} /> Out</button>
-            </div>
-            {message && <p className="notice mt-4">{message}</p>}
-          </section>
+          {user.role === "student" ? (
+            <StudentPunchPanel message={message} punch={punch} />
+          ) : (
+            <AdminControlPanel />
+          )}
         </div>
 
-        {user.role === "admin" ? <AdminWorkspace /> : <StudentWorkspace />}
+        <Workspace role={user.role} activeSection={activeSection} message={message} punch={punch} />
       </div>
+    </section>
+  );
+}
+
+function AdminControlPanel() {
+  return (
+    <section className="glass-panel p-5">
+      <h3 className="mb-4 text-lg font-semibold">Admin Control</h3>
+      <div className="grid gap-3">
+        <div className="info-panel">
+          <Users size={16} className="mr-2 inline text-campus" />
+          Manage students, classes, reports, geofence, campus network, and device rules.
+        </div>
+        <SettingsPanel
+          title="Today"
+          rows={["188 students marked", "12 late arrivals", "4 classes active"]}
+        />
+      </div>
+    </section>
+  );
+}
+
+function StudentPunchPanel({
+  message,
+  punch
+}: {
+  message: string;
+  punch: (type: "punch-in" | "punch-out") => void;
+}) {
+  return (
+    <section className="glass-panel p-5">
+      <h3 className="mb-4 text-lg font-semibold">Mark Attendance</h3>
+      <div className="info-panel">
+        <Network size={16} className="mr-2 inline text-campus" />
+        GPS, campus geofence, device ID, and approved network checks run before attendance is saved.
+      </div>
+      <div className="mt-4 grid grid-cols-2 gap-3">
+        <button onClick={() => punch("punch-in")} className="action-button bg-campus"><CheckCircle2 size={18} /> Punch In</button>
+        <button onClick={() => punch("punch-out")} className="action-button bg-brick"><LogOut size={18} /> Punch Out</button>
+      </div>
+      {message && <p className="notice mt-4">{message}</p>}
     </section>
   );
 }
@@ -251,10 +316,38 @@ function Stats({ role }: { role: Role }) {
   );
 }
 
+function Workspace({
+  role,
+  activeSection,
+  message,
+  punch
+}: {
+  role: Role;
+  activeSection: NavSection;
+  message: string;
+  punch: (type: "punch-in" | "punch-out") => void;
+}) {
+  if (activeSection === "Reports") return <Charts />;
+  if (activeSection === "Settings") return role === "admin" ? <SettingsWorkspace /> : <StudentSettingsWorkspace />;
+  if (activeSection === "Mark Attendance") return <StudentPunchPanel message={message} punch={punch} />;
+  if (activeSection === "Classes") return role === "admin" ? <ClassesWorkspace /> : <StudentWorkspace />;
+  if (activeSection === "Students") return role === "admin" ? <StudentsWorkspace /> : <StudentWorkspace />;
+  if (activeSection === "Attendance") return role === "admin" ? <AdminAttendanceWorkspace /> : <StudentWorkspace />;
+  return role === "admin" ? <AdminWorkspace /> : <StudentWorkspace />;
+}
+
 function AdminWorkspace() {
   return (
     <div className="grid gap-5 xl:grid-cols-[1fr_360px]">
-      <section className="glass-panel p-5">
+      <AdminAttendanceWorkspace />
+      <Charts />
+    </div>
+  );
+}
+
+function AdminAttendanceWorkspace() {
+  return (
+    <section className="glass-panel p-5">
         <div className="mb-4 flex items-center justify-between">
           <h3 className="text-lg font-semibold">Live Attendance</h3>
           <div className="flex gap-2">
@@ -291,9 +384,73 @@ function AdminWorkspace() {
           />
         </div>
       </section>
+  );
+}
 
-      <Charts />
-    </div>
+function ClassesWorkspace() {
+  return (
+    <section className="glass-panel p-5">
+      <div className="mb-4 flex items-center justify-between">
+        <h3 className="text-lg font-semibold">Classes</h3>
+        <button className="primary-button flex items-center gap-2 px-4"><Plus size={17} /> Add Class</button>
+      </div>
+      <div className="grid gap-3 md:grid-cols-2">
+        {classRows.map((className, index) => (
+          <div key={className} className="mini-panel">
+            <p className="font-semibold">{className}</p>
+            <p className="mt-1 text-sm text-zinc-500 dark:text-zinc-400">{42 + index * 8} students enrolled</p>
+          </div>
+        ))}
+      </div>
+    </section>
+  );
+}
+
+function StudentsWorkspace() {
+  return (
+    <section className="glass-panel p-5">
+      <div className="mb-4 flex items-center justify-between">
+        <h3 className="text-lg font-semibold">Students</h3>
+        <button className="primary-button flex items-center gap-2 px-4"><Plus size={17} /> Add Student</button>
+      </div>
+      <div className="grid gap-3">
+        {attendanceRows.slice(0, 3).map(([name, roll, className]) => (
+          <div key={roll} className="history-item flex flex-wrap items-center justify-between gap-3">
+            <div>
+              <p className="font-semibold">{name}</p>
+              <p className="text-sm text-zinc-500 dark:text-zinc-400">{roll} | {className}</p>
+            </div>
+            <span className="status-pill">Active</span>
+          </div>
+        ))}
+      </div>
+    </section>
+  );
+}
+
+function SettingsWorkspace() {
+  return (
+    <section className="glass-panel p-5">
+      <h3 className="mb-4 text-lg font-semibold">Admin Settings</h3>
+      <div className="grid gap-3 md:grid-cols-3">
+        <SettingsPanel title="Geofence Settings" rows={["Latitude: 30.6430", "Longitude: 76.3976", "Radius: 50 meters"]} />
+        <SettingsPanel title="Network Settings" rows={["Allowed IP ranges", "Campus VPN endpoints", "Trusted gateway IDs"]} />
+        <SettingsPanel title="Supabase Backend" rows={["Postgres schema ready", "Service role key on API only", "Anon key on frontend only"]} />
+      </div>
+    </section>
+  );
+}
+
+function StudentSettingsWorkspace() {
+  return (
+    <section className="glass-panel p-5">
+      <h3 className="mb-4 text-lg font-semibold">Student Profile</h3>
+      <div className="grid gap-3 md:grid-cols-3">
+        <SettingsPanel title="Account" rows={["Roll No: mca23001", "Class: MCA 1st Semester", "Status: Active"]} />
+        <SettingsPanel title="Attendance Rules" rows={["Campus GPS required", "One active device", "Punch in before 09:30"]} />
+        <SettingsPanel title="Help" rows={[college.helpline, college.mobile, college.website]} />
+      </div>
+    </section>
   );
 }
 
