@@ -9,12 +9,20 @@ export function signToken(user: AuthUser) {
 export function requireAuth(req: AuthedRequest, res: Response, next: NextFunction) {
   const header = req.headers.authorization;
   const token = header?.startsWith("Bearer ") ? header.slice(7) : undefined;
-  if (!token) return res.status(401).json({ message: "Missing token" });
+  if (!token) {
+    console.warn("[auth] missing Authorization bearer token", {
+      path: req.path,
+      hasAuthorizationHeader: Boolean(header)
+    });
+    return res.status(401).json({ message: "Missing token" });
+  }
 
   try {
     req.user = jwt.verify(token, process.env.JWT_SECRET ?? "dev-secret") as AuthUser;
+    console.info("[auth] verified token", { userId: req.user.id, role: req.user.role, path: req.path });
     next();
-  } catch {
+  } catch (error) {
+    console.warn("[auth] invalid token", { path: req.path, error });
     res.status(401).json({ message: "Invalid or expired token" });
   }
 }
@@ -22,6 +30,12 @@ export function requireAuth(req: AuthedRequest, res: Response, next: NextFunctio
 export function requireRole(...roles: Role[]) {
   return (req: AuthedRequest, res: Response, next: NextFunction) => {
     if (!req.user || !roles.includes(req.user.role)) {
+      console.warn("[auth] forbidden role", {
+        path: req.path,
+        userId: req.user?.id,
+        role: req.user?.role,
+        requiredRoles: roles
+      });
       return res.status(403).json({ message: "Forbidden" });
     }
     next();

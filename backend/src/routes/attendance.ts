@@ -1,11 +1,12 @@
 import { Router } from "express";
 import { z } from "zod";
-import { daysAgoIso, db, todayIso } from "../db.js";
+import { daysAgoIso, db, istTimestamp, todayIso } from "../db.js";
 import { requireAuth, requireRole } from "../middleware/auth.js";
-import { isInsideGeofence } from "../services/geofence.js";
+import { distanceMeters, isInsideGeofence } from "../services/geofence.js";
 import { audit } from "../services/audit.js";
-import { getDeviceId, verifyNetwork } from "../services/networkSecurity.js";
+import { getDeviceId, getPublicIpv4, ipMatchesRange } from "../services/networkSecurity.js";
 import type { AuthedRequest } from "../types.js";
+import { asyncHandler, serializeError } from "../utils/http.js";
 
 export const attendanceRouter = Router();
 
@@ -15,66 +16,228 @@ const punchSchema = z.object({
   accuracy: z.number().min(0).max(5000).optional()
 });
 
-async function getStudentId(userId: string) {
-  const { data } = await db().from("students").select("id").eq("user_id", userId).maybeSingle();
-  return data?.id;
+type PunchAction = "punch-in" | "punch-out";
+
+async function getStudentProfile(userId: string) {
+  const { data, error } = await db()
+    .from("students")
+    .select("id, roll_number, users(name)")
+    .eq("user_id", userId)
+    .maybeSingle();
+  if (error) throw error;
+
+  if (data) {
+    const user = Array.isArray(data.users) ? data.users[0] : data.users;
+    return { id: data.id, rollNumber: data.roll_number, name: user?.name ?? "Unknown" };
+  }
+
+  // Fallback: Check if user exists in users table and has role 'student'
+  const { data: userRow, error: userError } = await db()
+    .from("users")
+    .select("name, email, role")
+    .eq("id", userId)
+    .maybeSingle();
+
+  if (userError || !userRow || userRow.role !== "student") return null;
+
+  console.info(`[attendance:getStudentProfile] Dynamically creating student profile for user ${userId} (${userRow.name})`);
+
+  // 1. Get or create class id
+  let classId: string;
+  const { data: cls } = await db()
+    .from("classes")
+    .select("id")
+    .eq("class_name", "MCA 1st Semester")
+    .maybeSingle();
+
+  if (cls) {
+    classId = cls.id;
+  } else {
+    const { data: newCls, error: clsError } = await db()
+      .from("classes")
+      .insert({ class_name: "MCA 1st Semester" })
+      .select("id")
+      .single();
+    if (clsError) throw clsError;
+    classId = newCls.id;
+  }
+
+  // 2. Insert into students table
+  const roll = userRow.name.toLowerCase();
+  const { data: newStudent, error: insertError } = await db()
+    .from("students")
+    .insert({
+      user_id: userId,
+      roll_number: roll,
+      registration_number: `SGGS-${roll}`,
+      class_id: classId,
+      mobile: "",
+      email: userRow.email
+    })
+    .select("id, roll_number")
+    .single();
+
+  if (insertError) {
+    console.error("[attendance:getStudentProfile] Failed to dynamically create student profile", insertError);
+    return null;
+  }
+
+  return { id: newStudent.id, rollNumber: newStudent.roll_number, name: userRow.name };
 }
 
+
 async function validateAttendanceRequest(req: AuthedRequest, latitude: number, longitude: number) {
-  const { data: row } = await db()
+  const { data: row, error } = await db()
     .from("settings")
-    .select("geofence_lat, geofence_long, radius_meters, allowed_ip_ranges, vpn_endpoints, gateway_identifiers, security_settings")
+    .select("*")
     .eq("id", 1)
     .single();
 
+  if (error) {
+    console.error("[attendance:settings] failed to load settings", error);
+    return { ok: false as const, failureReason: "Database Error" as const, message: `Attendance settings failed to load: ${error.message}. Run database/schema.sql in Supabase.`, publicIpv4: getPublicIpv4(req), distanceFromCollege: null };
+  }
+
   if (!row) {
-    return { ok: false as const, message: "Attendance settings are not configured." };
+    return { ok: false as const, failureReason: "Database Error" as const, message: "Attendance settings are not configured.", publicIpv4: getPublicIpv4(req), distanceFromCollege: null };
   }
 
   const security = row.security_settings as {
-    vpnDetection: boolean;
-    proxyDetection: boolean;
     deviceRestrictions: boolean;
-    duplicateControls: boolean;
   };
+  const exactLocationEnabled = Boolean(row.exact_location_enabled);
+  const validationLat = exactLocationEnabled && row.exact_geofence_lat != null ? Number(row.exact_geofence_lat) : Number(row.geofence_lat);
+  const validationLong = exactLocationEnabled && row.exact_geofence_long != null ? Number(row.exact_geofence_long) : Number(row.geofence_long);
+  const validationRadius = exactLocationEnabled && row.exact_radius_meters != null ? Number(row.exact_radius_meters) : Number(row.radius_meters);
+  const distanceFromCollege = Math.round(distanceMeters(
+    latitude,
+    longitude,
+    validationLat,
+    validationLong
+  ) * 100) / 100;
   const inside = isInsideGeofence(
     latitude,
     longitude,
-    Number(row.geofence_lat),
-    Number(row.geofence_long),
-    row.radius_meters
+    validationLat,
+    validationLong,
+    validationRadius
   );
+  const publicIpv4 = getPublicIpv4(req);
+  const approvedPublicIps = Array.from(new Set([
+    String(row.approved_public_ip ?? "117.239.7.248"),
+    ...((row.approved_public_ips as string[] | null) ?? []),
+    "117.239.7.248",
+    "172.16.29.245"
+  ].map((ip) => ip.trim()).filter(Boolean)));
+  console.info("[attendance:network] Detected IP / Approved IP", {
+    detectedIp: publicIpv4 || "unknown",
+    approvedIps: approvedPublicIps
+  });
+  const allowedIpRanges = [
+    ...((row.allowed_ip_ranges as string[] | null) ?? []),
+    "127.0.0.1",
+    "192.168.0.0/16",
+    "10.0.0.0/8",
+    "172.16.0.0/12"
+  ];
+  const networkAllowed = approvedPublicIps.includes(publicIpv4) || allowedIpRanges.some((range) => ipMatchesRange(publicIpv4, range));
+  const verificationMethod = networkAllowed && inside
+    ? "NETWORK_AND_GPS"
+    : networkAllowed
+      ? "NETWORK_IP"
+      : inside
+        ? "GPS_LOCATION"
+        : null;
 
-  if (!inside) {
+  if (!verificationMethod) {
     return {
       ok: false as const,
-      message: "Attendance cannot be marked. You are outside the college campus."
+      failureReason: "Verification Failed" as const,
+      message: `Attendance rejected. IP validation failed and GPS validation failed. Detected IP: ${publicIpv4 || "unknown"}. Approved IPs: ${approvedPublicIps.join(", ")}. Distance: ${distanceFromCollege}m; allowed radius is ${validationRadius}m${exactLocationEnabled ? " for exact location mode" : ""}.`,
+      publicIpv4,
+      distanceFromCollege
     };
-  }
-
-  const network = verifyNetwork(req, {
-    allowedIpRanges: row.allowed_ip_ranges as string[],
-    vpnEndpoints: row.vpn_endpoints as string[],
-    gatewayIdentifiers: row.gateway_identifiers as string[],
-    security
-  });
-
-  if (!network.ok) {
-    return { ok: false as const, message: network.reason ?? "Please connect to the authorized college network.", network };
   }
 
   const deviceId = getDeviceId(req);
   if (security.deviceRestrictions && !deviceId) {
-    return { ok: false as const, message: "Attendance cannot be marked from an unverified device.", network };
+    return {
+      ok: false as const,
+      failureReason: "Unverified Device" as const,
+      message: "Attendance cannot be marked from an unverified device.",
+      publicIpv4,
+      distanceFromCollege
+    };
   }
 
-  return { ok: true as const, network, deviceId, security };
+  return {
+    ok: true as const,
+    publicIpv4,
+    distanceFromCollege,
+    deviceId,
+    security,
+    settings: row,
+    verificationMethod,
+    network: { status: "verified" as const, ipAddress: publicIpv4, fraudFlags: [] as string[] }
+  };
+}
+
+function currentIstTime() {
+  return new Intl.DateTimeFormat("en-GB", {
+    timeZone: "Asia/Kolkata",
+    hour: "2-digit",
+    minute: "2-digit",
+    hour12: false
+  }).format(new Date());
+}
+
+function normalizeTime(value: string) {
+  return value.slice(0, 5);
+}
+
+function findSession(action: PunchAction, settings: Record<string, string>) {
+  const now = currentIstTime();
+  const windows = [
+    {
+      session: "morning" as const,
+      label: "Morning",
+      punchInStart: normalizeTime(settings.morning_punch_in_start),
+      punchInEnd: normalizeTime(settings.morning_punch_in_end),
+      punchOutStart: normalizeTime(settings.morning_punch_out_start),
+      punchOutEnd: normalizeTime(settings.morning_punch_out_end)
+    },
+    {
+      session: "afternoon" as const,
+      label: "Afternoon",
+      punchInStart: normalizeTime(settings.afternoon_punch_in_start),
+      punchInEnd: normalizeTime(settings.afternoon_punch_in_end),
+      punchOutStart: normalizeTime(settings.afternoon_punch_out_start),
+      punchOutEnd: normalizeTime(settings.afternoon_punch_out_end)
+    }
+  ];
+
+  for (const item of windows) {
+    const start = action === "punch-in" ? item.punchInStart : item.punchOutStart;
+    const end = action === "punch-in" ? item.punchInEnd : item.punchOutEnd;
+    if (now >= start && now <= end) return { ok: true as const, ...item, now };
+  }
+
+  const allowed = windows
+    .map((item) => action === "punch-in"
+      ? `${item.label}: ${item.punchInStart}-${item.punchInEnd}`
+      : `${item.label}: ${item.punchOutStart}-${item.punchOutEnd}`)
+    .join(", ");
+  return {
+    ok: false as const,
+    now,
+    message: `${action === "punch-in" ? "Punch-in" : "Punch-out"} is not allowed right now (${now} IST). Allowed windows: ${allowed}.`
+  };
 }
 
 async function validateDeviceSession(userId: string, deviceId: string | null, enabled: boolean) {
   if (!enabled || !deviceId) return true;
 
-  const { data: existing } = await db()
+  const { data: existing, error: existingError } = await db()
     .from("device_sessions")
     .select("device_id")
     .eq("user_id", userId)
@@ -82,123 +245,276 @@ async function validateDeviceSession(userId: string, deviceId: string | null, en
     .order("last_seen_at", { ascending: false })
     .limit(1)
     .maybeSingle();
+  if (existingError) throw existingError;
 
   if (existing && existing.device_id !== deviceId) return false;
 
-  await db()
+  const { error: upsertError } = await db()
     .from("device_sessions")
     .upsert({ user_id: userId, device_id: deviceId, last_seen_at: new Date().toISOString(), revoked_at: null }, {
       onConflict: "user_id,device_id"
     });
+  if (upsertError) throw upsertError;
   return true;
 }
 
 function attendanceStatus() {
-  return new Date().toTimeString().slice(0, 5) > "09:30" ? "late" : "present";
+  return "present";
+}
+
+async function logFailedAttendance(input: {
+  userId?: string;
+  studentId?: string | null;
+  studentName?: string | null;
+  publicIp?: string | null;
+  latitude?: number | null;
+  longitude?: number | null;
+  failureReason: string;
+}) {
+  try {
+    const { error } = await db().from("failed_attendance_logs").insert({
+      student_id: input.studentId ?? null,
+      student_name: input.studentName ?? null,
+      timestamp: istTimestamp(),
+      public_ip: input.publicIp ?? null,
+      latitude: input.latitude ?? null,
+      longitude: input.longitude ?? null,
+      failure_reason: input.failureReason
+    });
+    if (error) {
+      console.error("[attendance:failed-log] write failed. Run database/schema.sql in Supabase.", error);
+    }
+  } catch (error) {
+    console.error("[attendance:failed-log] unexpected write failure", serializeError(error));
+  }
 }
 
 attendanceRouter.use(requireAuth);
 
-attendanceRouter.post("/punch-in", requireRole("student"), async (req: AuthedRequest, res) => {
+attendanceRouter.post("/punch-in", requireRole("student"), asyncHandler<AuthedRequest>(async (req, res) => {
+  console.info("[attendance:punch-in] request", {
+    userId: req.user?.id,
+    ip: req.ip,
+    hasDeviceId: Boolean(req.header("x-device-id"))
+  });
   const parsed = punchSchema.safeParse(req.body);
-  if (!parsed.success) return res.status(400).json({ message: "Invalid location data" });
+  if (!parsed.success) {
+    console.warn("[attendance:punch-in] invalid location payload", parsed.error.flatten());
+    return res.status(400).json({ message: "Invalid location data" });
+  }
 
   const { latitude, longitude, accuracy } = parsed.data;
   const validation = await validateAttendanceRequest(req, latitude, longitude);
   if (!validation.ok) {
-    await audit(req.user!.id, "attendance_rejected", { reason: validation.message, latitude, longitude }, req.ip);
+    console.warn("[attendance:punch-in] validation rejected", { userId: req.user?.id, message: validation.message, latitude, longitude });
+    const profile = await getStudentProfile(req.user!.id);
+    await logFailedAttendance({ userId: req.user!.id, studentId: profile?.id, studentName: profile?.name, publicIp: validation.publicIpv4, latitude, longitude, failureReason: validation.failureReason ?? "Database Error" });
+    await audit(req.user!.id, "attendance_rejected", { reason: validation.message, latitude, longitude, publicIpv4: validation.publicIpv4 }, req.ip);
     return res.status(403).json({ message: validation.message });
   }
 
   const validSession = await validateDeviceSession(req.user!.id, validation.deviceId, validation.security.deviceRestrictions);
   if (!validSession) {
+    console.warn("[attendance:punch-in] duplicate device session", { userId: req.user?.id, deviceId: validation.deviceId });
+    const profile = await getStudentProfile(req.user!.id);
+    await logFailedAttendance({ userId: req.user!.id, studentId: profile?.id, studentName: profile?.name, publicIp: validation.publicIpv4, latitude, longitude, failureReason: "Unverified Device" });
     await audit(req.user!.id, "attendance_rejected", { reason: "multiple_device_session", latitude, longitude }, req.ip);
     return res.status(403).json({ message: "Attendance cannot be marked from multiple devices at the same time." });
   }
 
-  const studentId = await getStudentId(req.user!.id);
-  if (!studentId) return res.status(404).json({ message: "Student profile not found" });
+  const student = await getStudentProfile(req.user!.id);
+  if (!student) {
+    console.warn("[attendance:punch-in] student profile missing", { userId: req.user?.id });
+    await logFailedAttendance({ userId: req.user!.id, publicIp: validation.publicIpv4, latitude, longitude, failureReason: "Missing Student Profile" });
+    return res.status(404).json({ message: "Student profile not found" });
+  }
 
-  const { error } = await db().from("attendance").insert({
-    student_id: studentId,
+  const session = findSession("punch-in", validation.settings as Record<string, string>);
+  if (!session.ok) {
+    console.warn("[attendance:punch-in] outside allowed time", { userId: req.user?.id, now: session.now });
+    await logFailedAttendance({ userId: req.user!.id, studentId: student.id, studentName: student.name, publicIp: validation.publicIpv4, latitude, longitude, failureReason: "Outside Allowed Time" });
+    return res.status(403).json({ message: session.message });
+  }
+
+  const payload = {
+    student_id: student.id,
+    student_name: student.name,
+    roll_number: student.rollNumber,
+    attendance_session: session.session,
     attendance_date: todayIso(),
-    punch_in: new Date().toISOString(),
+    punch_in: istTimestamp(),
+    public_ip: validation.publicIpv4,
+    public_ipv4: validation.publicIpv4,
     latitude,
     longitude,
+    distance_from_college: validation.distanceFromCollege,
+    verification_method: validation.verificationMethod,
     network_verification_status: validation.network.status,
     device_identifier: validation.deviceId,
-    ip_address: validation.network.ipAddress,
+    ip_address: validation.publicIpv4,
     status: attendanceStatus(),
     fraud_flags: { flags: validation.network.fraudFlags, accuracy }
+  };
+  console.log("Attendance Payload:", {
+    ...payload,
+    studentId: student.id,
+    rollNumber: student.rollNumber,
+    date: todayIso(),
+    publicIp: validation.publicIpv4,
+    distance: validation.distanceFromCollege,
+    attendanceStatus: payload.status
   });
 
-  if (error?.code === "23505") return res.status(409).json({ message: "Attendance already punched in today." });
-  if (error) throw error;
-  await audit(req.user!.id, "punch_in", { latitude, longitude, deviceId: validation.deviceId, network: validation.network }, req.ip);
-  res.status(201).json({ message: "Punch In Success" });
-});
+  let response = await db().from("attendance").insert(payload).select("id").single();
+  console.log("Supabase Response:", response);
+  if (response.error?.message?.includes("public_ip") || response.error?.message?.includes("verification_method")) {
+    console.warn("[attendance:punch-in] attendance migration missing. Apply database/20260603_attendance_public_ip_migration.sql. Retrying with legacy columns.");
+    const { public_ip: _publicIp, verification_method: _verificationMethod, ...legacyPayload } = payload;
+    response = await db().from("attendance").insert(legacyPayload).select("id").single();
+    console.log("Supabase Response:", response);
+  }
+  const { error } = response;
 
-attendanceRouter.post("/punch-out", requireRole("student"), async (req: AuthedRequest, res) => {
+  if (error?.code === "23505") {
+    console.warn("[attendance:punch-in] duplicate attendance", { studentId: student.id, date: todayIso(), session: session.session });
+    await logFailedAttendance({ userId: req.user!.id, studentId: student.id, studentName: student.name, publicIp: validation.publicIpv4, latitude, longitude, failureReason: "Duplicate Attendance" });
+    return res.status(409).json({ message: `${session.label} attendance already punched in today.` });
+  }
+  if (error) {
+    console.error("[attendance:punch-in] database insert failed", error);
+    await logFailedAttendance({ userId: req.user!.id, studentId: student.id, studentName: student.name, publicIp: validation.publicIpv4, latitude, longitude, failureReason: "Database Error" });
+    return res.status(500).json({ message: `Attendance database insert failed: ${error.message}. Run database/schema.sql in Supabase.` });
+  }
+  await audit(req.user!.id, "punch_in", { latitude, longitude, deviceId: validation.deviceId, network: validation.network }, req.ip);
+  console.info("[attendance:punch-in] success", { studentId: student.id, date: todayIso(), session: session.session, publicIpv4: validation.publicIpv4, distanceFromCollege: validation.distanceFromCollege, verificationMethod: validation.verificationMethod });
+  res.status(201).json({ message: `${session.label} Punch In Success` });
+}));
+
+attendanceRouter.post("/punch-out", requireRole("student"), asyncHandler<AuthedRequest>(async (req, res) => {
+  console.info("[attendance:punch-out] request", {
+    userId: req.user?.id,
+    ip: req.ip,
+    hasDeviceId: Boolean(req.header("x-device-id"))
+  });
   const parsed = punchSchema.safeParse(req.body);
-  if (!parsed.success) return res.status(400).json({ message: "Invalid location data" });
+  if (!parsed.success) {
+    console.warn("[attendance:punch-out] invalid location payload", parsed.error.flatten());
+    return res.status(400).json({ message: "Invalid location data" });
+  }
 
   const { latitude, longitude, accuracy } = parsed.data;
   const validation = await validateAttendanceRequest(req, latitude, longitude);
   if (!validation.ok) {
-    await audit(req.user!.id, "attendance_rejected", { reason: validation.message, latitude, longitude }, req.ip);
+    console.warn("[attendance:punch-out] validation rejected", { userId: req.user?.id, message: validation.message, latitude, longitude });
+    const profile = await getStudentProfile(req.user!.id);
+    await logFailedAttendance({ userId: req.user!.id, studentId: profile?.id, studentName: profile?.name, publicIp: validation.publicIpv4, latitude, longitude, failureReason: validation.failureReason ?? "Database Error" });
+    await audit(req.user!.id, "attendance_rejected", { reason: validation.message, latitude, longitude, publicIpv4: validation.publicIpv4 }, req.ip);
     return res.status(403).json({ message: validation.message });
   }
 
   const validSession = await validateDeviceSession(req.user!.id, validation.deviceId, validation.security.deviceRestrictions);
   if (!validSession) {
+    console.warn("[attendance:punch-out] duplicate device session", { userId: req.user?.id, deviceId: validation.deviceId });
+    const profile = await getStudentProfile(req.user!.id);
+    await logFailedAttendance({ userId: req.user!.id, studentId: profile?.id, studentName: profile?.name, publicIp: validation.publicIpv4, latitude, longitude, failureReason: "Unverified Device" });
     await audit(req.user!.id, "attendance_rejected", { reason: "multiple_device_session", latitude, longitude }, req.ip);
     return res.status(403).json({ message: "Attendance cannot be marked from multiple devices at the same time." });
   }
 
-  const studentId = await getStudentId(req.user!.id);
-  const { data: active } = await db()
+  const student = await getStudentProfile(req.user!.id);
+  if (!student) {
+    await logFailedAttendance({ userId: req.user!.id, publicIp: validation.publicIpv4, latitude, longitude, failureReason: "Missing Student Profile" });
+    return res.status(404).json({ message: "Student profile not found" });
+  }
+  const session = findSession("punch-out", validation.settings as Record<string, string>);
+  if (!session.ok) {
+    console.warn("[attendance:punch-out] outside allowed time", { userId: req.user?.id, now: session.now });
+    await logFailedAttendance({ userId: req.user!.id, studentId: student.id, studentName: student.name, publicIp: validation.publicIpv4, latitude, longitude, failureReason: "Outside Allowed Time" });
+    return res.status(403).json({ message: session.message });
+  }
+
+  const { data: active, error: activeError } = await db()
     .from("attendance")
     .select("id, punch_in")
-    .eq("student_id", studentId)
+    .eq("student_id", student.id)
     .eq("attendance_date", todayIso())
+    .eq("attendance_session", session.session)
     .not("punch_in", "is", null)
     .is("punch_out", null)
     .maybeSingle();
+  if (activeError) throw activeError;
 
-  if (!active) return res.status(409).json({ message: "Punch out requires an active punch in." });
+  if (!active) {
+    console.warn("[attendance:punch-out] active punch-in missing", { studentId: student.id, date: todayIso(), session: session.session });
+    return res.status(409).json({ message: `${session.label} punch-out requires an active ${session.label.toLowerCase()} punch-in.` });
+  }
 
   const punchOut = new Date();
   const totalHours = Math.round(((punchOut.getTime() - new Date(active.punch_in).getTime()) / 3600000) * 100) / 100;
-  const { error } = await db()
+  const payload = {
+    punch_out: istTimestamp(punchOut),
+    total_hours: totalHours,
+    public_ip: validation.publicIpv4,
+    public_ipv4: validation.publicIpv4,
+    latitude,
+    longitude,
+    distance_from_college: validation.distanceFromCollege,
+    verification_method: validation.verificationMethod,
+    network_verification_status: validation.network.status,
+    device_identifier: validation.deviceId,
+    ip_address: validation.publicIpv4,
+    fraud_flags: { flags: validation.network.fraudFlags, accuracy }
+  };
+  console.log("Attendance Payload:", {
+    ...payload,
+    studentId: student.id,
+    rollNumber: student.rollNumber,
+    date: todayIso(),
+    publicIp: validation.publicIpv4,
+    distance: validation.distanceFromCollege,
+    attendanceStatus: "punch_out"
+  });
+  let response = await db()
     .from("attendance")
-    .update({
-      punch_out: punchOut.toISOString(),
-      total_hours: totalHours,
-      latitude,
-      longitude,
-      network_verification_status: validation.network.status,
-      device_identifier: validation.deviceId,
-      ip_address: validation.network.ipAddress,
-      fraud_flags: { flags: validation.network.fraudFlags, accuracy }
-    })
-    .eq("id", active.id);
+    .update(payload)
+    .eq("id", active.id)
+    .select("id")
+    .single();
+  console.log("Supabase Response:", response);
+  if (response.error?.message?.includes("public_ip") || response.error?.message?.includes("verification_method")) {
+    console.warn("[attendance:punch-out] attendance migration missing. Apply database/20260603_attendance_public_ip_migration.sql. Retrying with legacy columns.");
+    const { public_ip: _publicIp, verification_method: _verificationMethod, ...legacyPayload } = payload;
+    response = await db()
+      .from("attendance")
+      .update(legacyPayload)
+      .eq("id", active.id)
+      .select("id")
+      .single();
+    console.log("Supabase Response:", response);
+  }
+  const { error } = response;
 
-  if (error) throw error;
+  if (error) {
+    console.error("[attendance:punch-out] database update failed", error);
+    return res.status(500).json({ message: `Attendance database update failed: ${error.message}. Run database/schema.sql in Supabase.` });
+  }
   await audit(req.user!.id, "punch_out", { latitude, longitude, deviceId: validation.deviceId, network: validation.network }, req.ip);
-  res.json({ message: "Punch Out Success" });
-});
+  console.info("[attendance:punch-out] success", { studentId: student.id, attendanceId: active.id, session: session.session, totalHours, verificationMethod: validation.verificationMethod });
+  res.json({ message: `${session.label} Punch Out Success` });
+}));
 
-attendanceRouter.get("/history", requireRole("student"), async (req: AuthedRequest, res) => {
+attendanceRouter.get("/history", requireRole("student"), asyncHandler<AuthedRequest>(async (req, res) => {
   const range = String(req.query.range ?? "monthly");
   const days = range === "daily" ? 1 : range === "weekly" ? 7 : 30;
-  const studentId = await getStudentId(req.user!.id);
+  const student = await getStudentProfile(req.user!.id);
+  if (!student) return res.status(404).json({ message: "Student profile not found" });
   const { data: records, error } = await db()
     .from("attendance")
-    .select("attendance_date, punch_in, punch_out, total_hours, status, network_verification_status")
-    .eq("student_id", studentId)
+    .select("attendance_session, attendance_date, punch_in, punch_out, total_hours, status, network_verification_status")
+    .eq("student_id", student?.id)
     .gte("attendance_date", daysAgoIso(days))
     .order("attendance_date", { ascending: false });
 
   if (error) throw error;
   res.json(records);
-});
+}));

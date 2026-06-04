@@ -23,6 +23,24 @@ export type NetworkVerification = {
   fraudFlags: string[];
 };
 
+export function getPublicIpv4(req: AuthedRequest) {
+  const candidates = [
+    req.header("x-forwarded-for")?.split(",")[0],
+    req.header("x-real-ip"),
+    req.header("cf-connecting-ip"),
+    req.header("true-client-ip"),
+    req.ip,
+    req.socket.remoteAddress
+  ].filter(Boolean) as string[];
+
+  for (const candidate of candidates) {
+    const normalized = candidate.trim().replace(/^::ffff:/, "");
+    if (parseIpv4(normalized) !== null) return normalized;
+  }
+
+  return "";
+}
+
 function parseIpv4(ip: string) {
   const normalized = ip.replace(/^::ffff:/, "");
   const parts = normalized.split(".").map(Number);
@@ -30,7 +48,7 @@ function parseIpv4(ip: string) {
   return parts.reduce((acc, part) => (acc << 8) + part, 0) >>> 0;
 }
 
-function ipMatchesRange(ip: string, range: string) {
+export function ipMatchesRange(ip: string, range: string) {
   if (!range) return false;
   if (!range.includes("/")) return ip.replace(/^::ffff:/, "") === range;
 

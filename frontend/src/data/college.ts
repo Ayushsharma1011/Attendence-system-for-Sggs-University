@@ -7,7 +7,7 @@ export const college = {
   mobile: "+91 7009648231",
   email: "info@sggswu.edu.in",
   website: "https://sggswu.edu.in/",
-  coordinates: { lat: 30.643, lng: 76.3976, radius: 50 },
+  coordinates: { lat: 30.646488, lng: 76.402898, radius: 1000 },
   heroImage: "https://sggswu.edu.in/skleinbkdfb25dfdhh/31220252311404.jpeg",
   campusImage: "https://sggswu.edu.in/skleinbkdfb25dfdhh/31220252311402.jpeg",
   overview:

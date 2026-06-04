@@ -28,5 +28,15 @@ api.interceptors.request.use((config) => {
   const token = localStorage.getItem("sggs_token");
   if (token) config.headers.Authorization = `Bearer ${token}`;
   config.headers["X-Device-Id"] = getDeviceId();
+  if (String(config.url ?? "").includes("/attendance/")) {
+    console.info("[api:attendance] request", {
+      baseURL: config.baseURL,
+      url: config.url,
+      method: config.method,
+      hasAuthorizationHeader: Boolean(config.headers.Authorization),
+      hasDeviceId: Boolean(config.headers["X-Device-Id"]),
+      data: config.data
+    });
+  }
   return config;
 });

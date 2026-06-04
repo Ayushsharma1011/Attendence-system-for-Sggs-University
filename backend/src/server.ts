@@ -9,6 +9,15 @@ import { attendanceRouter } from "./routes/attendance.js";
 import { adminRouter } from "./routes/admin.js";
 import { isDatabaseConfigured } from "./db.js";
 import { getSupabasePublicConfig, isSupabaseConfigured } from "./supabase.js";
+import { errorMessage, serializeError } from "./utils/http.js";
+
+process.on("unhandledRejection", (reason) => {
+  console.error("UNHANDLED REJECTION:", serializeError(reason));
+});
+
+process.on("uncaughtException", (error) => {
+  console.error("UNCAUGHT EXCEPTION:", serializeError(error));
+});
 
 const app = express();
 const port = Number(process.env.PORT ?? 4000);
@@ -51,8 +60,12 @@ app.use("/api/attendance", attendanceRouter);
 app.use("/api/admin", adminRouter);
 
 app.use((err: unknown, _req: express.Request, res: express.Response, _next: express.NextFunction) => {
-  console.error(err);
-  res.status(500).json({ message: "Internal server error" });
+  console.error("EXPRESS ERROR:", serializeError(err));
+  res.status(500).json({
+    success: false,
+    message: errorMessage(err),
+    error: serializeError(err)
+  });
 });
 
 app.listen(port, () => {

@@ -5,10 +5,28 @@ insert into classes (class_name) values
   ('BCA 2nd Semester')
 on conflict do nothing;
 
+insert into users (role, name, email, password_hash) values
+  (
+    'admin',
+    'Super Admin',
+    'admin@sggswu.edu.in',
+    '$2a$12$bGVTpPdKTUv9Wfts0gduXeYCD6StLQ2Yq0HxsKpE5M1NMKp8bmYCe'
+  )
+on conflict (email) do update set
+  role = 'admin',
+  name = excluded.name,
+  password_hash = excluded.password_hash;
+
 insert into settings (
+  approved_public_ip,
+  approved_public_ips,
   geofence_lat,
   geofence_long,
   radius_meters,
+  exact_location_enabled,
+  exact_geofence_lat,
+  exact_geofence_long,
+  exact_radius_meters,
   allowed_ip_ranges,
   vpn_endpoints,
   gateway_identifiers,
@@ -16,24 +34,64 @@ insert into settings (
   punch_in_start,
   punch_in_end,
   punch_out_start,
-  punch_out_end
+  punch_out_end,
+  morning_punch_in_start,
+  morning_punch_in_end,
+  morning_punch_out_start,
+  morning_punch_out_end,
+  afternoon_punch_in_start,
+  afternoon_punch_in_end,
+  afternoon_punch_out_start,
+  afternoon_punch_out_end
 ) values (
-  30.6430,
-  76.3976,
-  50,
-  '["127.0.0.1", "::1", "10.20.0.0/16", "172.16.40.0/24", "203.0.113.10"]',
+  '117.239.7.248',
+  '["117.239.7.248", "172.16.29.245"]',
+  30.646488,
+  76.402898,
+  1000,
+  false,
+  30.646488,
+  76.402898,
+  1000,
+  '["127.0.0.1", "192.168.0.0/16", "10.0.0.0/8", "172.16.0.0/12"]',
   '["198.51.100.20", "198.51.100.21"]',
   '["SGGSWU-GATEWAY-01", "SGGSWU-CAPTIVE-PORTAL"]',
   '{"vpnDetection":true,"proxyDetection":true,"deviceRestrictions":true,"duplicateControls":true}',
-  '09:00',
-  '11:00',
-  '15:00',
-  '18:00'
+  '09:30',
+  '10:00',
+  '15:30',
+  '16:00',
+  '09:30',
+  '10:00',
+  '12:55',
+  '13:00',
+  '14:00',
+  '14:30',
+  '15:30',
+  '16:00'
 ) on conflict (id) do update set
+  approved_public_ip = excluded.approved_public_ip,
+  approved_public_ips = excluded.approved_public_ips,
   geofence_lat = excluded.geofence_lat,
   geofence_long = excluded.geofence_long,
   radius_meters = excluded.radius_meters,
+  exact_location_enabled = excluded.exact_location_enabled,
+  exact_geofence_lat = excluded.exact_geofence_lat,
+  exact_geofence_long = excluded.exact_geofence_long,
+  exact_radius_meters = excluded.exact_radius_meters,
   allowed_ip_ranges = excluded.allowed_ip_ranges,
   vpn_endpoints = excluded.vpn_endpoints,
   gateway_identifiers = excluded.gateway_identifiers,
-  security_settings = excluded.security_settings;
+  security_settings = excluded.security_settings,
+  punch_in_start = excluded.punch_in_start,
+  punch_in_end = excluded.punch_in_end,
+  punch_out_start = excluded.punch_out_start,
+  punch_out_end = excluded.punch_out_end,
+  morning_punch_in_start = excluded.morning_punch_in_start,
+  morning_punch_in_end = excluded.morning_punch_in_end,
+  morning_punch_out_start = excluded.morning_punch_out_start,
+  morning_punch_out_end = excluded.morning_punch_out_end,
+  afternoon_punch_in_start = excluded.afternoon_punch_in_start,
+  afternoon_punch_in_end = excluded.afternoon_punch_in_end,
+  afternoon_punch_out_start = excluded.afternoon_punch_out_start,
+  afternoon_punch_out_end = excluded.afternoon_punch_out_end;

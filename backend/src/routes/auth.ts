@@ -59,7 +59,7 @@ authRouter.post("/login", async (req, res) => {
 
   if (user && await bcrypt.compare(password, user.password_hash)) {
     const profile = { id: user.id, role: user.role as "admin" | "student", name: user.name, email: user.email };
-    await audit(user.id, "login", { role: user.role, provider: "app" }, req.ip);
+    await audit(user.id, user.role === "admin" ? "admin_login" : "login", { role: user.role, provider: "app" }, req.ip);
     return res.json({ token: signToken(profile), user: profile });
   }
 
@@ -84,7 +84,7 @@ authRouter.post("/login", async (req, res) => {
 
   if (emailUser) {
     const profile = { id: emailUser.id, role: emailUser.role as "admin" | "student", name: emailUser.name, email: emailUser.email };
-    await audit(emailUser.id, "login", { role: emailUser.role, provider: "supabase_auth" }, req.ip);
+    await audit(emailUser.id, emailUser.role === "admin" ? "admin_login" : "login", { role: emailUser.role, provider: "supabase_auth" }, req.ip);
     return res.json({ token: signToken(profile), user: profile });
   }
 
