@@ -5,8 +5,85 @@ import { db } from "../db.js";
 import { audit } from "../services/audit.js";
 import { signToken } from "../middleware/auth.js";
 import { supabaseAdmin, supabaseAuth } from "../supabase.js";
+import { getDeviceId } from "../services/networkSecurity.js";
 
 export const authRouter = Router();
+
+async function verifyAndRegisterLoginDevice(userId: string, role: string, deviceId: string | null): Promise<{ ok: boolean; message?: string }> {
+  if (role !== "student") return { ok: true };
+
+  // Fetch settings to check if device restrictions are enabled
+  const { data: settings } = await db()
+    .from("settings")
+    .select("security_settings")
+    .eq("id", 1)
+    .single();
+  const deviceRestrictions = (settings?.security_settings as any)?.deviceRestrictions;
+  if (!deviceRestrictions) return { ok: true };
+
+  if (!deviceId) {
+    return { ok: false, message: "Attendance/Login cannot be processed from an unverified device." };
+  }
+
+  // 1. Check if this device is already associated with another student
+  const { data: otherUser, error: otherUserError } = await db()
+    .from("device_sessions")
+    .select("user_id")
+    .eq("device_id", deviceId)
+    .is("revoked_at", null)
+    .neq("user_id", userId)
+    .limit(1)
+    .maybeSingle();
+  if (otherUserError) throw otherUserError;
+  if (otherUser) {
+    // Block the student user account
+    await db()
+      .from("users")
+      .update({ is_blocked: true })
+      .eq("id", userId);
+
+    // Get student details (roll number & mobile) for logging
+    const { data: studentInfo } = await db()
+      .from("students")
+      .select("roll_number, mobile")
+      .eq("user_id", userId)
+      .maybeSingle();
+
+    await audit(userId, "proxy_attempt_blocked", {
+      reason: "Device already bound to another student",
+      deviceId,
+      rollNumber: studentInfo?.roll_number,
+      mobile: studentInfo?.mobile
+    });
+
+    return { ok: false, message: "Your account has been blocked for attempting proxy attendance. Please contact the administration." };
+  }
+
+  // 2. Check if this user already has an active session on a different device
+  const { data: existing, error: existingError } = await db()
+    .from("device_sessions")
+    .select("device_id")
+    .eq("user_id", userId)
+    .is("revoked_at", null)
+    .order("last_seen_at", { ascending: false })
+    .limit(1)
+    .maybeSingle();
+  if (existingError) throw existingError;
+
+  if (existing && existing.device_id !== deviceId) {
+    return { ok: false, message: "You have already logged in from another device. Please contact administration to reset your device." };
+  }
+
+  // 3. Register or update the session
+  const { error: upsertError } = await db()
+    .from("device_sessions")
+    .upsert({ user_id: userId, device_id: deviceId, last_seen_at: new Date().toISOString(), revoked_at: null }, {
+      onConflict: "user_id,device_id"
+    });
+  if (upsertError) throw upsertError;
+
+  return { ok: true };
+}
 
 const loginSchema = z.object({
   identifier: z.string().min(2),
@@ -42,7 +119,7 @@ authRouter.post("/login", async (req, res) => {
   const normalized = identifier.toLowerCase();
   const { data: emailUser } = await db()
     .from("users")
-    .select("id, role, name, email, password_hash")
+    .select("id, role, name, email, password_hash, is_blocked")
     .ilike("email", normalized)
     .maybeSingle();
 
@@ -50,15 +127,26 @@ authRouter.post("/login", async (req, res) => {
     ? { data: null }
     : await db()
         .from("students")
-        .select("users(id, role, name, email, password_hash)")
+        .select("users(id, role, name, email, password_hash, is_blocked)")
         .ilike("roll_number", normalized)
         .maybeSingle();
 
   const joinedUser = rollStudent?.users;
   const user = emailUser ?? (Array.isArray(joinedUser) ? joinedUser[0] : joinedUser);
 
+  if (user && user.is_blocked) {
+    return res.status(403).json({ message: "Your account has been blocked for attempting proxy attendance. Please contact the administration." });
+  }
+
   if (user && await bcrypt.compare(password, user.password_hash)) {
     const profile = { id: user.id, role: user.role as "admin" | "student", name: user.name, email: user.email };
+    
+    const deviceId = getDeviceId(req);
+    const deviceCheck = await verifyAndRegisterLoginDevice(user.id, user.role, deviceId);
+    if (!deviceCheck.ok) {
+      return res.status(403).json({ message: deviceCheck.message });
+    }
+
     await audit(user.id, user.role === "admin" ? "admin_login" : "login", { role: user.role, provider: "app" }, req.ip);
     return res.json({ token: signToken(profile), user: profile });
   }
@@ -84,6 +172,13 @@ authRouter.post("/login", async (req, res) => {
 
   if (emailUser) {
     const profile = { id: emailUser.id, role: emailUser.role as "admin" | "student", name: emailUser.name, email: emailUser.email };
+
+    const deviceId = getDeviceId(req);
+    const deviceCheck = await verifyAndRegisterLoginDevice(emailUser.id, emailUser.role, deviceId);
+    if (!deviceCheck.ok) {
+      return res.status(403).json({ message: deviceCheck.message });
+    }
+
     await audit(emailUser.id, emailUser.role === "admin" ? "admin_login" : "login", { role: emailUser.role, provider: "supabase_auth" }, req.ip);
     return res.json({ token: signToken(profile), user: profile });
   }
@@ -102,12 +197,23 @@ authRouter.post("/login", async (req, res) => {
       email: authEmail,
       password_hash: "supabase-auth"
     }, { onConflict: "email" })
-    .select("id, role, name, email")
+    .select("id, role, name, email, is_blocked")
     .single();
 
   if (profileError) throw profileError;
 
+  if (appUser && appUser.is_blocked) {
+    return res.status(403).json({ message: "Your account has been blocked for attempting proxy attendance. Please contact the administration." });
+  }
+
   const profile = { id: appUser.id, role: appUser.role as "admin" | "student", name: appUser.name, email: appUser.email };
+
+  const deviceId = getDeviceId(req);
+  const deviceCheck = await verifyAndRegisterLoginDevice(appUser.id, appUser.role, deviceId);
+  if (!deviceCheck.ok) {
+    return res.status(403).json({ message: deviceCheck.message });
+  }
+
   await audit(appUser.id, "login", { role: appUser.role, provider: "supabase_auth" }, req.ip);
   res.json({ token: signToken(profile), user: profile });
 });
@@ -119,6 +225,31 @@ authRouter.post("/student/signup", async (req, res) => {
   const { name, password, course, classSection } = parsed.data;
   const email = parsed.data.email.toLowerCase();
   const rollNumber = parsed.data.rollNumber.toLowerCase();
+  const deviceId = getDeviceId(req);
+  const { data: settings } = await db()
+    .from("settings")
+    .select("security_settings")
+    .eq("id", 1)
+    .single();
+  const deviceRestrictions = (settings?.security_settings as any)?.deviceRestrictions;
+
+  if (deviceRestrictions) {
+    if (!deviceId) {
+      return res.status(403).json({ message: "Signup cannot be completed from an unverified device." });
+    }
+    const { data: otherUser, error: otherUserError } = await db()
+      .from("device_sessions")
+      .select("user_id")
+      .eq("device_id", deviceId)
+      .is("revoked_at", null)
+      .limit(1)
+      .maybeSingle();
+    if (otherUserError) throw otherUserError;
+    if (otherUser) {
+      return res.status(403).json({ message: "This device is already associated with another student account." });
+    }
+  }
+
   const { data: existingUser } = await db().from("users").select("id").ilike("email", email).maybeSingle();
   if (existingUser) return res.status(409).json({ message: "An account with this email already exists." });
 
@@ -178,6 +309,16 @@ authRouter.post("/student/signup", async (req, res) => {
   if (studentError) throw studentError;
 
   const profile = { id: appUser.id, role: "student" as const, name: appUser.name, email: appUser.email };
+
+  if (deviceId && deviceRestrictions) {
+    const { error: upsertError } = await db()
+      .from("device_sessions")
+      .upsert({ user_id: appUser.id, device_id: deviceId, last_seen_at: new Date().toISOString(), revoked_at: null }, {
+        onConflict: "user_id,device_id"
+      });
+    if (upsertError) throw upsertError;
+  }
+
   await audit(appUser.id, "student_signup", { course, classSection, rollNumber }, req.ip);
   res.status(201).json({ token: signToken(profile), user: profile, rollNumber });
 });

@@ -15,8 +15,8 @@ async function main() {
 
   await db().from("settings").upsert({
     id: 1,
-    approved_public_ip: "117.239.7.248",
-    approved_public_ips: ["117.239.7.248", "172.16.29.245"],
+    approved_public_ip: "172.16.29.245",
+    approved_public_ips: ["172.16.29.245"],
     geofence_lat: 30.646488,
     geofence_long: 76.402898,
     radius_meters: 1000,
@@ -24,7 +24,7 @@ async function main() {
     exact_geofence_lat: 30.646488,
     exact_geofence_long: 76.402898,
     exact_radius_meters: 1000,
-    allowed_ip_ranges: ["127.0.0.1", "::1", "10.20.0.0/16", "172.16.40.0/24", "203.0.113.10"],
+    allowed_ip_ranges: ["127.0.0.1", "::1", "172.16.29.0/24"],
     vpn_endpoints: ["198.51.100.20", "198.51.100.21"],
     gateway_identifiers: ["SGGSWU-GATEWAY-01", "SGGSWU-CAPTIVE-PORTAL"],
     security_settings: {

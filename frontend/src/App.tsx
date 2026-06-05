@@ -18,6 +18,7 @@ import {
   Moon,
   Pencil,
   Plus,
+  RefreshCw,
   Search,
   Settings,
   ShieldCheck,
@@ -558,6 +559,7 @@ type AdminSection = "dashboard" | "students" | "attendance" | "analytics" | "rep
 type AdminStudent = {
   id: string;
   name: string;
+  isBlocked?: boolean;
   rollNumber: string;
   registrationNumber: string;
   email: string;
@@ -760,6 +762,18 @@ function AdminDashboard({ user }: { user: User }) {
     await loadAdminData();
   }
 
+  async function resetStudentDevice(student: AdminStudent) {
+    if (!confirm(`Reset registered device and unblock account for ${student.name}? This will allow them to login or mark attendance again.`)) return;
+    try {
+      setAdminMessage("");
+      const { data } = await api.post(`/admin/students/${student.id}/reset-device`);
+      setAdminMessage(data.message ?? "Device reset and account unblocked successfully.");
+      await loadAdminData(); // Refresh student list to update blocked status
+    } catch (error: any) {
+      setAdminMessage(error.response?.data?.message ?? "Device reset failed.");
+    }
+  }
+
   async function saveManualAttendance() {
     try {
       await api.post("/admin/attendance", {
@@ -916,12 +930,22 @@ function AdminDashboard({ user }: { user: User }) {
                   <tbody>
                     {filteredStudents.map((student) => (
                       <tr key={student.id} className="table-row">
-                        <td className="py-3">{student.name}</td>
+                        <td className="py-3">
+                          <div className="flex items-center gap-2">
+                            <span>{student.name}</span>
+                            {student.isBlocked && (
+                              <span className="rounded bg-red-100 px-1.5 py-0.5 text-[10px] font-bold uppercase tracking-wider text-red-800 dark:bg-red-900/30 dark:text-red-400">
+                                Blocked
+                              </span>
+                            )}
+                          </div>
+                        </td>
                         <td>{student.rollNumber}</td>
                         <td>{student.registrationNumber}</td>
                         <td>{student.className}</td>
                         <td>{student.mobile}</td>
                         <td className="flex gap-2 py-2">
+                          <button className="icon-button text-amber-600 dark:text-amber-400" title="Reset device / Unblock" onClick={() => resetStudentDevice(student)}><RefreshCw size={16} /></button>
                           <button className="icon-button" title="Edit student" onClick={() => startEditStudent(student)}><Pencil size={16} /></button>
                           <button className="icon-button" title="Delete student" onClick={() => deleteStudent(student)}><Trash2 size={16} /></button>
                         </td>

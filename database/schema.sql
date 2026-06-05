@@ -6,8 +6,11 @@ create table if not exists users (
   name text not null,
   email text unique not null,
   password_hash text not null,
+  is_blocked boolean not null default false,
   created_at timestamptz not null default now()
 );
+
+alter table users add column if not exists is_blocked boolean not null default false;
 
 create unique index if not exists one_super_admin on users ((role)) where role = 'admin';
 

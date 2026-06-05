@@ -44,8 +44,8 @@ insert into settings (
   afternoon_punch_out_start,
   afternoon_punch_out_end
 ) values (
-  '117.239.7.248',
-  '["117.239.7.248", "172.16.29.245"]',
+  '172.16.29.245',
+  '["172.16.29.245"]',
   30.646488,
   76.402898,
   1000,
@@ -53,7 +53,7 @@ insert into settings (
   30.646488,
   76.402898,
   1000,
-  '["127.0.0.1", "192.168.0.0/16", "10.0.0.0/8", "172.16.0.0/12"]',
+  '["127.0.0.1", "::1", "172.16.29.0/24"]',
   '["198.51.100.20", "198.51.100.21"]',
   '["SGGSWU-GATEWAY-01", "SGGSWU-CAPTIVE-PORTAL"]',
   '{"vpnDetection":true,"proxyDetection":true,"deviceRestrictions":true,"duplicateControls":true}',

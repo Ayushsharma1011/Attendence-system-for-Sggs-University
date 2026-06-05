@@ -182,7 +182,7 @@ adminRouter.get("/students", async (req, res) => {
   const semester = String(req.query.semester ?? "").trim();
   const { data, error } = await db()
     .from("students")
-    .select("id, user_id, roll_number, registration_number, course, semester, profile_photo_url, mobile, email, users(name), classes(id, class_name)")
+    .select("id, user_id, roll_number, registration_number, course, semester, profile_photo_url, mobile, email, users(name, is_blocked), classes(id, class_name)")
     .order("roll_number");
   if (error) throw error;
 
@@ -194,6 +194,7 @@ adminRouter.get("/students", async (req, res) => {
         id: student.id,
         userId: student.user_id,
         name: user?.name,
+        isBlocked: user?.is_blocked,
         rollNumber: student.roll_number,
         registrationNumber: student.registration_number,
         classId: cls?.id,
@@ -522,6 +523,38 @@ adminRouter.put("/settings", async (req: AuthedRequest, res) => {
   if (error) throw error;
   await audit(req.user!.id, "settings_updated", s, req.ip);
   res.json(data);
+});
+
+adminRouter.post("/students/:id/reset-device", async (req: AuthedRequest, res) => {
+  const studentId = req.params.id;
+  const { data: student, error: studentError } = await db()
+    .from("students")
+    .select("user_id, roll_number")
+    .eq("id", studentId)
+    .single();
+
+  if (studentError || !student) {
+    return res.status(404).json({ message: "Student not found" });
+  }
+
+  const { error: resetError } = await db()
+    .from("device_sessions")
+    .update({ revoked_at: new Date().toISOString() })
+    .eq("user_id", student.user_id)
+    .is("revoked_at", null);
+
+  if (resetError) throw resetError;
+
+  // Unblock the student in users table
+  const { error: unblockError } = await db()
+    .from("users")
+    .update({ is_blocked: false })
+    .eq("id", student.user_id);
+
+  if (unblockError) throw unblockError;
+
+  await audit(req.user!.id, "student_device_reset", { studentId, rollNumber: student.roll_number, message: "Reset device and unblocked student account" }, req.ip);
+  res.json({ message: "Device session reset and account unblocked successfully." });
 });
 
 function monthlyStats(rows: any[]) {
